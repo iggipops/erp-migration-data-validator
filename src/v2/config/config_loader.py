@@ -7,7 +7,6 @@ from typing import Any
 import yaml
 
 from utils.logger import get_logger
-from utils.parsing import parse_bool
 
 
 # ---------------------------------------------------------------------------
@@ -77,17 +76,6 @@ class AppConfig:
     format_special_chars:         str | None              = None
     predefined_colors:            dict[str, str]          = field(default_factory=dict)
 
-    # --- AI (optional) ---
-    ai_enabled:                   bool                    = False
-    ai_model:                     str | None              = None
-    ai_api_key:                   str | None              = None
-    ai_connection_test_prompt:    str | None              = None
-    ai_provider:                  str | None              = None
-    ai_provider_settings:         dict[str, dict[str, Any]] = field(default_factory=dict)
-
-    # --- Provider Registry (runtime, not loaded from YAML — section 2.6.3) ---
-    provider_registry:            Any                     = None
-
     # --- Custom functions (optional) ---
     custom_functions:             dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -107,16 +95,15 @@ class AppConfig:
 
 class ConfigLoader:
 
-    def load(self, config_path: str, provider_registry) -> AppConfig:
+    def load(self, config_path: str) -> AppConfig:
         """
         Load and validate config.yaml.
         Raises ValueError with all validation errors if any field is invalid.
         Terminates immediately on missing mandatory fields (spec 3.6).
 
-        `provider_registry` is built at Step 1 (FS 8.1), before this method
-        is ever called — required here to validate ai_provider (section
-        3.4/3.8) and stored on the returned AppConfig so every later AI
-        call can reach it through config alone (section 2.6.3).
+        Only known keys are read; any other key is ignored. config.yaml has
+        no AI settings (FS 3.4) — old AI keys (ai_enabled, ai_model,
+        ai_api_key, ...) are ignored like any other unknown key.
         """
         logger = get_logger()
         logger.info(f"Loading configuration from: {config_path}")
@@ -205,51 +192,6 @@ class ConfigLoader:
             else:
                 predefined_colors[upper_name] = upper_hex
 
-        # --- AI (optional) ---
-        try:
-            ai_enabled = parse_bool(raw.get("ai_enabled", False), field_name="ai_enabled")
-        except ValueError as exc:
-            errors.append(str(exc))
-            ai_enabled = False
-        ai_model    = raw.get("ai_model", None)
-        ai_api_key  = raw.get("ai_api_key", None)
-
-        ai_connection_test_prompt = raw.get("ai_connection_test_prompt", None)
-        if ai_connection_test_prompt is not None:
-            ai_connection_test_prompt = str(ai_connection_test_prompt)
-
-        ai_provider = raw.get("ai_provider", None)
-        if ai_provider is not None:
-            ai_provider = str(ai_provider).strip().lower()
-
-        ai_provider_settings: dict[str, dict[str, Any]] = {}
-        raw_ps = raw.get("ai_provider_settings", {}) or {}
-        for provider_name, settings in raw_ps.items():
-            ai_provider_settings[str(provider_name).strip().lower()] = settings or {}
-
-        if ai_enabled:
-            if ai_model is None or str(ai_model).strip() == "":
-                errors.append("ai_model is required when ai_enabled is true")
-            if ai_api_key is None or str(ai_api_key).strip() == "":
-                errors.append("ai_api_key is required when ai_enabled is true")
-            if ai_provider is None or ai_provider == "":
-                errors.append("ai_provider is required when ai_enabled is true")
-            elif not provider_registry.has(ai_provider):
-                errors.append(
-                    f"ai_provider '{ai_provider}' is not a registered provider "
-                    f"(available: {provider_registry.list_names()})"
-                )
-            else:
-                required = provider_registry.get_required_settings(ai_provider)
-                if required:
-                    provided = set(ai_provider_settings.get(ai_provider, {}).keys())
-                    missing = [s for s in required if s not in provided]
-                    if missing:
-                        errors.append(
-                            f"ai_provider_settings.{ai_provider} is missing "
-                            f"required setting(s): {', '.join(missing)}"
-                        )
-
         # --- Custom functions (optional) ---
         custom_functions: dict[str, dict[str, Any]] = {}
         raw_cf = raw.get("custom_functions", {}) or {}
@@ -332,13 +274,6 @@ class ConfigLoader:
             custom_functions_directory=custom_functions_directory,
             format_special_chars=format_special_chars,
             predefined_colors=predefined_colors,
-            ai_enabled=ai_enabled,
-            ai_model=ai_model,
-            ai_api_key=ai_api_key,
-            ai_connection_test_prompt=ai_connection_test_prompt,
-            ai_provider=ai_provider,
-            ai_provider_settings=ai_provider_settings,
-            provider_registry=provider_registry,
             custom_functions=custom_functions,
             date_validation=date_validation,
             numeric_validation=numeric_validation,
@@ -350,8 +285,6 @@ class ConfigLoader:
         logger.debug(f"  output_file:                {config.output_file}")
         logger.debug(f"  log_file:                   {config.log_file}")
         logger.debug(f"  custom_functions_directory: {config.custom_functions_directory}")
-        logger.debug(f"  ai_enabled:                 {config.ai_enabled}")
-        logger.debug(f"  ai_provider:                {config.ai_provider}")
         logger.debug(f"  predefined_colors:          {config.predefined_colors}")
         logger.debug(f"  custom_functions blocks:    {list(config.custom_functions.keys())}")
 

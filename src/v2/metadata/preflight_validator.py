@@ -24,6 +24,7 @@ from workbook.excel_utils import (
     get_headers, get_sheet, find_column_index, cell_value, last_data_row,
 )
 from utils.logger import get_logger
+from utils.parsing import resolve_csv_delimiter
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +50,6 @@ CONDITIONAL_IMPORT_SPEC_COLUMNS = [
     "DateFormats", "DecimalSeparator", "ThousandsSeparator",
 ]
 
-VALID_CSV_DELIMITERS = {",", ";", "|", ":", " "}
 VALID_TARGET_TYPES = {"text", "date", "numeric", "integer"}
 
 
@@ -228,11 +228,11 @@ class PreflightValidator:
                         f'{EXTERNAL_FILES_SHEET} row {row}: CSVDelimiter is required '
                         f'when Format = csv'
                     )
-                elif csv_delim_str not in VALID_CSV_DELIMITERS:
+                elif resolve_csv_delimiter(csv_delim_str) is None:
                     self.errors.append(
                         f'{EXTERNAL_FILES_SHEET} row {row}: CSVDelimiter "{csv_delim_str}" '
-                        f'is not one of the supported delimiters (comma, semicolon, pipe, '
-                        f'colon, space)'
+                        f'is not one of the supported delimiters (symbols , ; | : '
+                        f'or words comma, semicolon, pipe, colon, space, tab)'
                     )
 
             # --- CSVEncoding: required when Format=csv, must be a supported

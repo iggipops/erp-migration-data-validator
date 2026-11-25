@@ -8,6 +8,7 @@ from workbook.excel_utils import (
     set_cell_value, last_data_column,
 )
 from utils.logger import get_logger
+from utils.function_context import build_context
 
 
 class EnrichmentEngine:
@@ -134,27 +135,20 @@ class EnrichmentEngine:
         self, rule: dict, sheet_name: str, df: pd.DataFrame
     ) -> dict:
 
-        fn_name_lower = str(rule.get("CustomFunctionName", "")).strip().lower()
+        fn_name = str(rule.get("CustomFunctionName", "")).strip()
 
-        # Built-in functions: read parameters from FunctionArguments column
-        # Custom functions: read parameters from config.yaml
-        fn_args_str = str(rule.get("FunctionArguments", "") or "").strip()
-        if fn_args_str:
+        # FS 7.2.3: built-in functions take their parameters from
+        # FunctionArguments; custom functions from config.yaml only — a
+        # filled FunctionArguments on a custom row is ignored (FS 8.7.2).
+        if self.registry.is_builtin(fn_name):
+            fn_args_str = str(rule.get("FunctionArguments", "") or "").strip()
             technical_config = self._parse_function_arguments(fn_args_str)
         else:
-            technical_config = self.config.custom_functions.get(fn_name_lower, {})
+            technical_config = self.config.custom_functions.get(fn_name.lower(), {})
 
-        # Build named_columns from all columns referenced in technical_config
-        named_columns = self._extract_named_columns(technical_config, df)
-
-        return {
-            "worksheet_data":   df,
-            "named_columns":    named_columns,
-            "technical_config": technical_config,
-            "workbook":         self.workbook,
-            "config":           self.config,
-            "row_ids":          list(range(2, len(df) + 2)),
-        }
+        return build_context(
+            df, technical_config, self.workbook, self.config, all_columns=False
+        )
 
     def _parse_function_arguments(self, args_str: str) -> dict:
         """
@@ -193,40 +187,3 @@ class EnrichmentEngine:
 
         self.logger.debug(f"  Parsed FunctionArguments: {result}")
         return result
-
-    def _extract_named_columns(
-        self, technical_config: dict, df: pd.DataFrame
-    ) -> dict[str, list]:
-        """
-        Build a flat dict of {column_name: [values]} for all column name
-        values found anywhere in technical_config.
-        Case-insensitive matching: config may use ITEMNAME, actual column is ItemName.
-        The key returned uses the ACTUAL column name from the dataframe.
-        Also adds the config-specified name as an alias so functions can find it.
-        """
-        named = {}
-        # Build a lowercase -> actual name map from df columns
-        lower_to_actual = {col.lower(): col for col in df.columns}
-
-        col_names = self._collect_column_names(technical_config)
-        for col in col_names:
-            actual = lower_to_actual.get(col.lower())
-            if actual:
-                # Register under both the actual name and the requested name
-                named[actual] = df[actual].tolist()
-                if col != actual:
-                    named[col] = df[actual].tolist()
-        return named
-
-    def _collect_column_names(self, obj) -> list[str]:
-        """Recursively collect string values from a config dict/list that match df columns."""
-        names = []
-        if isinstance(obj, str):
-            names.append(obj)
-        elif isinstance(obj, list):
-            for item in obj:
-                names.extend(self._collect_column_names(item))
-        elif isinstance(obj, dict):
-            for v in obj.values():
-                names.extend(self._collect_column_names(v))
-        return names

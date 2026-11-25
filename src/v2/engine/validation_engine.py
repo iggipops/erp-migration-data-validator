@@ -11,7 +11,7 @@ from config.config_loader import AppConfig
 from registry.function_registry import FunctionRegistry
 from validators.registry import ValidationTypeRegistry
 from output.issues_writer import IssuesWriter
-from utils.ai_client import AIRulePartialError
+from utils.ai_gateway import AIRulePartialError, AIRunState
 from workbook.excel_utils import get_headers, get_sheet, find_column_index, normalize_string
 from utils.logger import get_logger
 
@@ -25,12 +25,16 @@ class ValidationEngine:
         fn_registry: FunctionRegistry,
         type_registry: ValidationTypeRegistry,
         issues_writer: IssuesWriter,
+        ai_state: AIRunState | None = None,
     ):
         self.workbook      = workbook
         self.config        = config
         self.fn_registry   = fn_registry
         self.type_registry = type_registry
         self.issues_writer = issues_writer
+        # Run-wide AI state (FS 6.8): the loaded gateway and the
+        # "AI unavailable for the rest of the run" flag.
+        self.ai_state      = ai_state or AIRunState()
         self.logger        = get_logger()
 
     def execute(
@@ -93,7 +97,10 @@ class ValidationEngine:
                 continue
 
             ref_data_sheet = str(rule.get("ReferenceDataSheet", "")).strip()
-            if vtype == "REFERENCE" and normalize_string(ref_data_sheet) in failed_sheets:
+            # REFERENCE always; AI only when ReferenceDataSheet is set, as
+            # its opt-in failed-import protection (FS 6.8, 8.5.4).
+            if vtype in ("REFERENCE", "AI") and ref_data_sheet \
+                    and normalize_string(ref_data_sheet) in failed_sheets:
                 stat["status"] = "skipped"
                 self.logger.warning(
                     f"  [{rule_code}] skipped — depends on ReferenceDataSheet "
@@ -124,10 +131,14 @@ class ValidationEngine:
                 stats.append(stat)
                 continue
 
-            # --- AI skip when disabled ---
-            if vtype == "AI" and not self.config.ai_enabled:
-                stat["status"] = "skipped"
-                self.logger.info(f"  [{rule_code}] skipped (AI disabled)")
+            # --- AI unavailable for the rest of the run (FS 6.8) ---
+            # Failed without calling the function, as a runtime failure.
+            if vtype == "AI" and self.ai_state.unavailable:
+                stat["status"] = "failed"
+                self.logger.error(
+                    f"  [{rule_code}] FAILED: AI unavailable for the rest of "
+                    f"the run: {self.ai_state.unavailable_reason}"
+                )
                 stats.append(stat)
                 continue
 
@@ -138,8 +149,8 @@ class ValidationEngine:
                 self.logger.info(f"  [{rule_code}] completed — {issue_count} issue(s)")
 
             except AIRulePartialError as exc:
-                # Some AI batches succeeded, some failed (FS section 6.8) —
-                # issues for successful-batch rows are already recorded.
+                # Some rows sent to the AI got no verdict (FS 6.8) — issues
+                # for failed and not-checked rows are already recorded.
                 stat["status"]         = "partial"
                 stat["issue_count"]    = exc.issue_count
                 stat["rows_unchecked"] = exc.rows_unchecked
@@ -175,6 +186,7 @@ class ValidationEngine:
             "config":       self.config,
             "fn_registry":  self.fn_registry,
             "issues_writer": self.issues_writer,
+            "ai_state":     self.ai_state,
         }
 
         before = self.issues_writer.issue_counter

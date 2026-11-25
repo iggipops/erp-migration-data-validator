@@ -2,19 +2,26 @@ import pytest
 from metadata.metadata_validator import MetadataValidator
 
 
+BUILTIN_FNS = {"concatenate", "counter", "counter4group"}
+
+
 class FakeRegistry:
-    def __init__(self, known_fns=None, required_params=None):
+    def __init__(self, known_fns=None, required_params=None, check_fns=None):
         self.known_fns = known_fns or set()
         self.required_params = required_params or {}
+        self.check_fns = check_fns or {}
 
     def has(self, name):
         return name in self.known_fns
+
+    def is_builtin(self, name):
+        return name.strip().lower() in BUILTIN_FNS
 
     def get_required_params(self, name):
         return self.required_params.get(name)
 
     def get_metadata_check_fn(self, name):
-        return None
+        return self.check_fns.get(name)
 
 
 class FakeVType:
@@ -58,7 +65,6 @@ def mv(wb, config=None, failed_sheets=None):
 
 class FakeConfig:
     color_map = {"RED": "FF0000"}
-    ai_enabled = False
     custom_functions = {}
 
 
@@ -373,63 +379,43 @@ def test_enrichment_valid_new_column_known_function(make_workbook, sheet_factory
 
 # --- AI type (FS section 6.8/8.6.3) ---
 
-def ai_config(ai_enabled=False, custom_functions=None):
-    cfg = FakeConfig()
-    cfg.ai_enabled = ai_enabled
-    cfg.custom_functions = custom_functions or {}
-    return cfg
+def ai_mv(wb, failed_sheets=None):
+    return MetadataValidator(
+        wb, config=FakeConfig(), registry=FakeRegistry(known_fns={"ai_fn", "counter"}),
+        vtype_registry=FakeVType(), failed_sheets=failed_sheets,
+    )
 
 
-def test_ai_type_with_no_reference_fields_and_ai_disabled_passes(make_workbook, sheet_factory):
+def test_ai_type_customfunctionname_required(make_workbook, sheet_factory):
+    """FS 8.6.3 (v2_14): CustomFunctionName is always required for AI —
+    there is no ai_enabled switch any more."""
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", ""],
     ])
-    errors = mv(wb, config=ai_config(ai_enabled=False)).validate()
-    assert errors == []
+    errors = ai_mv(wb).validate()
+    assert any("CustomFunctionName is required for AI type" in e for e in errors)
 
 
-def test_ai_type_customfunctionname_not_required_when_ai_disabled(make_workbook, sheet_factory):
-    """FS 8.6.3: CustomFunctionName is only required when ai_enabled=true —
-    a soft-skipped (ai_enabled=false) row isn't held to this check."""
-    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
-        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", ""],
-    ])
-    errors = mv(wb, config=ai_config(ai_enabled=False)).validate()
-    assert errors == []
-
-
-def test_ai_type_customfunctionname_required_when_ai_enabled(make_workbook, sheet_factory):
-    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
-        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", ""],
-    ])
-    errors = mv(wb, config=ai_config(ai_enabled=True)).validate()
-    assert any("CustomFunctionName" in e for e in errors)
-
-
-def test_ai_type_customfunctionname_must_be_known_function_when_ai_enabled(make_workbook, sheet_factory):
+def test_ai_type_customfunctionname_must_be_known_function(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", "unknown_fn"],
     ])
-    errors = mv(wb, config=ai_config(ai_enabled=True)).validate()
+    errors = ai_mv(wb).validate()
     assert any("unknown_fn" in e for e in errors)
 
 
-def test_ai_type_known_function_with_ai_enabled_passes(make_workbook, sheet_factory):
+def test_ai_type_known_function_passes(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", "ai_fn"],
     ])
-    m = MetadataValidator(
-        wb, config=ai_config(ai_enabled=True), registry=FakeRegistry(known_fns={"ai_fn"}),
-        vtype_registry=FakeVType(),
-    )
-    assert m.validate() == []
+    assert ai_mv(wb).validate() == []
 
 
 def test_ai_type_reference_data_sheet_optional_when_absent(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
-        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", ""],
+        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", "", "", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert errors == []
 
 
@@ -438,37 +424,37 @@ def test_ai_type_reference_data_sheet_optional_when_blank_cell(make_workbook, sh
     must still be recognized as empty rather than stringified into the
     literal text "None"."""
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
-        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", None, None, None],
+        [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes", None, None, "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert errors == []
 
 
 def test_ai_type_reference_data_sheet_must_exist_if_provided(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "NoSuchSheet", "", ""],
+         "NoSuchSheet", "", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert any("NoSuchSheet" in e for e in errors)
 
 
 def test_ai_type_reference_data_sheet_must_differ_from_sheet_name(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "Items", "", ""],
+         "Items", "", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert any("ReferenceDataSheet" in e and "differ" in e for e in errors)
 
 
 def test_ai_type_reference_data_sheet_different_from_sheet_name_passes(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "Other", "", ""],
+         "Other", "", "ai_fn"],
     ])
     sheet_factory(wb, "Other", [["OtherId"], ["A1"]])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert errors == []
 
 
@@ -477,9 +463,9 @@ def test_ai_type_reference_data_column_requires_reference_data_sheet(make_workbo
     empty when ReferenceDataSheet is empty for AI type."""
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "", "SomeColumn", ""],
+         "", "SomeColumn", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert any("ReferenceDataColumn" in e and "ReferenceDataSheet" in e for e in errors)
 
 
@@ -489,29 +475,29 @@ def test_ai_type_reference_data_column_requires_reference_data_sheet_blank_cell(
     must still be flagged, not silently accepted."""
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         None, "SomeColumn", ""],
+         None, "SomeColumn", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert any("ReferenceDataColumn" in e and "ReferenceDataSheet" in e for e in errors)
 
 
 def test_ai_type_reference_data_column_must_exist_on_reference_data_sheet(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "Other", "NoSuchColumn", ""],
+         "Other", "NoSuchColumn", "ai_fn"],
     ])
     sheet_factory(wb, "Other", [["OtherId"], ["A1"]])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert any("NoSuchColumn" in e for e in errors)
 
 
 def test_ai_type_reference_data_column_existing_on_reference_data_sheet_passes(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "Other", "OtherId", ""],
+         "Other", "OtherId", "ai_fn"],
     ])
     sheet_factory(wb, "Other", [["OtherId"], ["A1"]])
-    errors = mv(wb, config=ai_config()).validate()
+    errors = ai_mv(wb).validate()
     assert errors == []
 
 
@@ -523,26 +509,22 @@ def test_ai_type_reference_data_column_pending_enrichment_target_passes(make_wor
         make_workbook, sheet_factory,
         vr_rows=[
             [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-             "Other", "PendingCol", ""],
+             "Other", "PendingCol", "ai_fn"],
         ],
         er_rows=[
             [1, "E1", "Enrich", "Other", "PendingCol", "counter", "", "Yes", ""],
         ],
     )
     sheet_factory(wb, "Other", [["OtherId"], ["A1"]])
-    m = MetadataValidator(
-        wb, config=ai_config(), registry=FakeRegistry(known_fns={"counter"}),
-        vtype_registry=FakeVType(),
-    )
-    assert m.validate() == []
+    assert ai_mv(wb).validate() == []
 
 
 def test_ai_row_depending_on_failed_reference_sheet_is_skipped(make_workbook, sheet_factory):
     wb = build_wb(make_workbook, sheet_factory, vr_rows=[
         [1, "R1", "Rule", "Items", "ItemId", "AI", "WARNING", "RED", "Yes",
-         "Stock", "Qty", ""],
+         "Stock", "Qty", "ai_fn"],
     ])
-    errors = mv(wb, config=ai_config(), failed_sheets={"Stock"}).validate()
+    errors = ai_mv(wb, failed_sheets={"Stock"}).validate()
     assert errors == []
 
 
@@ -558,3 +540,186 @@ def test_shared_error_list_regression(make_workbook, sheet_factory):
     errors = mv(wb).validate()
     assert any("Color" in e for e in errors)
     assert any("unknown_fn" in e for e in errors)
+
+
+# ---------------------------------------------------------------------------
+# FS v2_11_r0 (Batch 5 / F-10)
+# ---------------------------------------------------------------------------
+
+class CustomFnConfig(FakeConfig):
+    def __init__(self, custom_functions):
+        self.custom_functions = custom_functions
+
+
+def test_vr_empty_sheetname_is_error(make_workbook, sheet_factory):
+    """FS 8.7.1: SheetName must not be empty (was reported as 'SheetName "None" not found')."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
+        [1, "R1", "Rule", None, "ItemId", "EMPTY", "ERROR", "RED", "Yes", "", "", ""],
+    ])
+    errors = mv(wb).validate()
+    assert "ValidationRules row 2: SheetName is empty" in errors
+    assert not any('"None"' in e for e in errors)
+
+
+def test_vr_empty_columnname_is_error(make_workbook, sheet_factory):
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
+        [1, "R1", "Rule", "Items", None, "EMPTY", "ERROR", "RED", "Yes", "", "", ""],
+    ])
+    errors = mv(wb).validate()
+    assert "ValidationRules row 2: ColumnName is empty" in errors
+    assert not any('"None"' in e for e in errors)
+
+
+def test_er_empty_sheetname_and_targetcolumn_are_errors(make_workbook, sheet_factory):
+    """FS 8.7.1: an empty TargetColumn used to create a column literally named 'None'."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", None, "Seq", "counter", "", "Yes", ""],
+        [2, "E2", "Enrich2", "Items", None, "counter", "", "Yes", ""],
+    ])
+    m = MetadataValidator(wb, config=FakeConfig(), registry=FakeRegistry(known_fns={"counter"}),
+                          vtype_registry=FakeVType())
+    errors = m.validate()
+    assert "EnrichmentRules row 2: SheetName is empty" in errors
+    assert "EnrichmentRules row 3: TargetColumn is empty" in errors
+
+
+def test_er_duplicate_target_is_error(make_workbook, sheet_factory):
+    """FS 8.7.2: no two active rows may target the same SheetName + TargetColumn
+    (case-insensitive, FS 9). The second used to overwrite the first silently."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "Seq", "counter", "", "Yes", ""],
+        [2, "E2", "Enrich2", "items", "SEQ", "counter", "", "Yes", ""],
+    ])
+    m = MetadataValidator(wb, config=FakeConfig(), registry=FakeRegistry(known_fns={"counter"}),
+                          vtype_registry=FakeVType())
+    errors = m.validate()
+    assert any(e.startswith("EnrichmentRules rows 2, 3: duplicate enrichment target") for e in errors)
+
+
+def test_er_same_target_on_different_sheets_passes(make_workbook, sheet_factory):
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "Seq", "counter", "", "Yes", ""],
+        [2, "E2", "Enrich2", "Other", "Seq", "counter", "", "Yes", ""],
+    ])
+    sheet_factory(wb, "Other", [["OtherId"], ["X"]])
+    m = MetadataValidator(wb, config=FakeConfig(), registry=FakeRegistry(known_fns={"counter"}),
+                          vtype_registry=FakeVType())
+    assert m.validate() == []
+
+
+def test_er_inactive_duplicate_target_is_ignored(make_workbook, sheet_factory):
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "Seq", "counter", "", "Yes", ""],
+        [2, "E2", "Enrich2", "Items", "Seq", "counter", "", "No", ""],
+    ])
+    m = MetadataValidator(wb, config=FakeConfig(), registry=FakeRegistry(known_fns={"counter"}),
+                          vtype_registry=FakeVType())
+    assert m.validate() == []
+
+
+def test_vr_identical_rules_are_duplicates(make_workbook, sheet_factory):
+    """FS 8.7.3: same SheetName + ColumnName + ValidationType + CustomFunctionName
+    + ReferenceDataSheet + ReferenceDataColumn. Empty and None count as equal."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
+        [1, "R1", "Rule1", "Items", "ItemId", "EMPTY", "ERROR", "RED", "Yes", "", "", ""],
+        [2, "R2", "Rule2", "ITEMS", "itemid", "EMPTY", "WARNING", "RED", "Yes", None, None, None],
+    ])
+    errors = mv(wb).validate()
+    assert any(e.startswith("ValidationRules rows 2, 3: duplicate validation rule") for e in errors)
+
+
+def test_vr_duplicate2_with_different_second_columns_is_not_duplicate(make_workbook, sheet_factory):
+    """The reason the key was widened: two DUPLICATE2 checks on one column,
+    each paired with a different second column, are both legitimate."""
+    wb = build_wb(make_workbook, sheet_factory,
+        items_rows=[["ItemId", "WhsId", "SiteId"], ["A1", "W1", "S1"]],
+        vr_rows=[
+            [1, "R1", "Rule1", "Items", "ItemId", "DUPLICATE2", "ERROR", "RED", "Yes", "", "WhsId", ""],
+            [2, "R2", "Rule2", "Items", "ItemId", "DUPLICATE2", "ERROR", "RED", "Yes", "", "SiteId", ""],
+        ])
+    assert mv(wb).validate() == []
+
+
+def test_vr_same_column_different_type_is_not_duplicate(make_workbook, sheet_factory):
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[
+        [1, "R1", "Rule1", "Items", "ItemId", "EMPTY", "ERROR", "RED", "Yes", "", "", ""],
+        [2, "R2", "Rule2", "Items", "ItemId", "DUPLICATE", "ERROR", "RED", "Yes", "", "", ""],
+    ])
+    assert mv(wb).validate() == []
+
+
+def test_er_custom_function_ignores_filled_functionarguments(make_workbook, sheet_factory):
+    """FS 8.7.2: for a custom function, FunctionArguments is ignored and not
+    checked; REQUIRED_PARAMS is checked against config.yaml instead."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "NewCol", "myfn", "just a note", "Yes", ""],
+    ])
+    m = MetadataValidator(
+        wb, config=CustomFnConfig({"myfn": {"pattern": "X"}}),
+        registry=FakeRegistry(known_fns={"myfn"}, required_params={"myfn": ["pattern"]}),
+        vtype_registry=FakeVType(),
+    )
+    assert m.validate() == []
+
+
+def test_er_custom_function_required_params_checked_against_config(make_workbook, sheet_factory):
+    """Before v2_11_r0 the validator demanded FunctionArguments for a custom
+    function; now the missing parameter is reported against config.yaml."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "NewCol", "myfn", "pattern=X", "Yes", ""],
+    ])
+    m = MetadataValidator(
+        wb, config=CustomFnConfig({}),
+        registry=FakeRegistry(known_fns={"myfn"}, required_params={"myfn": ["pattern"]}),
+        vtype_registry=FakeVType(),
+    )
+    errors = m.validate()
+    assert errors == [
+        "EnrichmentRules row 2: config.yaml custom_functions.myfn "
+        "is missing required parameter(s): pattern"
+    ]
+
+
+def test_er_custom_function_metadata_hook_is_called(make_workbook, sheet_factory):
+    """FS 2.6.2: the hook now runs for EnrichmentRules rows too, receives the
+    row including FunctionArguments, and its messages get the row prefix."""
+    seen = {}
+
+    def hook(rule, workbook, config):
+        seen["rule"] = rule
+        return ["bad pattern"]
+
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "NewCol", "myfn", "pattern=X", "Yes", ""],
+    ])
+    m = MetadataValidator(
+        wb, config=CustomFnConfig({}),
+        registry=FakeRegistry(known_fns={"myfn"}, check_fns={"myfn": hook}),
+        vtype_registry=FakeVType(),
+    )
+    errors = m.validate()
+    assert errors == ["EnrichmentRules row 2: bad pattern"]
+    assert seen["rule"]["FunctionArguments"] == "pattern=X"
+
+
+def test_er_builtin_without_required_params_takes_empty_arguments(make_workbook, sheet_factory):
+    """FS 7.1.2: COUNTER has no parameters, so an empty FunctionArguments is fine."""
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "Seq", "counter", "", "Yes", ""],
+    ])
+    m = MetadataValidator(wb, config=FakeConfig(),
+                          registry=FakeRegistry(known_fns={"counter"}, required_params={"counter": []}),
+                          vtype_registry=FakeVType())
+    assert m.validate() == []
+
+
+def test_er_builtin_missing_functionarguments_is_error(make_workbook, sheet_factory):
+    wb = build_wb(make_workbook, sheet_factory, vr_rows=[], er_rows=[
+        [1, "E1", "Enrich", "Items", "Full", "concatenate", "", "Yes", ""],
+    ])
+    m = MetadataValidator(wb, config=FakeConfig(),
+                          registry=FakeRegistry(known_fns={"concatenate"},
+                                                required_params={"concatenate": ["columns"]}),
+                          vtype_registry=FakeVType())
+    errors = m.validate()
+    assert any("FunctionArguments is required" in e for e in errors)

@@ -32,87 +32,62 @@ def parse_args() -> str:
 
 def main() -> int:
     """
-    Full execution sequence. Step numbers below are plain sequential
-    numbers matching actual execution order in this function — they are
-    NOT the same as FS section 2.4's list or FS section 8's subsection
-    numbers, which disagree with each other on step order (2.4 places
-    external file import before registry build; section 8 does the
-    opposite, which is what this code follows — see notes on step 5/6).
-    Console and log output use these same plain numbers.
+    Full execution sequence. Steps 1-10 follow FS sections 8.1-8.10; console and log
+    output use the same numbers.
 
-    1  Build AI Provider Registry                          (FS 8.1)
-    2  Load and validate technical configuration            (FS 8.2)
-    3  Validate ExternalFiles and ImportSpec metadata        (FS 8.3)
-    4  Copy input workbook to output path                    (FS 8.4)
-    5  Build function registry and validation type registry (FS 8.5)
-    6  Import external files as worksheets                  (FS 8.6)
-    7  Validate ValidationRules and EnrichmentRules metadata (FS 8.7)
-    8  Execute enrichments in SequenceNum order              (FS 8.8)
-    9  Execute validations in SequenceNum order              (FS 8.9)
-    10 Format Issues worksheet                               (FS 8.10)
-    11 Generate Summary worksheet                            (FS 8.11)
-    12 Save workbook and log completion
+    1  Load and validate technical configuration            (FS 8.1)
+    2  Validate ExternalFiles and ImportSpec metadata        (FS 8.2)
+    3  Copy input workbook to output path                    (FS 8.3)
+    4  Build function registry and validation type registry (FS 8.4)
+    5  Import external files as worksheets                  (FS 8.5)
+    6  Validate ValidationRules and EnrichmentRules metadata (FS 8.6),
+       then the AI Validation Gateway readiness check       (FS 8.6.4)
+    7  Execute enrichments in SequenceNum order              (FS 8.7)
+    8  Execute validations in SequenceNum order              (FS 8.8)
+    9  Format Issues worksheet                               (FS 8.9)
+    10 Generate Summary worksheet                            (FS 8.10)
+    11 Save workbook and log completion
     """
 
     start_time = datetime.now()
     config_path = parse_args()
 
-    # -----------------------------------------------------------------------
-    # 1  Build AI Provider Registry (FS 8.1)
-    # -----------------------------------------------------------------------
     # No log file path is known yet — it lives inside the config we're
     # about to read. Console-only logging until then; everything logged
     # in the meantime is buffered and replayed into the real log file
-    # once config.log_file is known (FS 8.12.2).
+    # once config.log_file is known (FS 8.11.2).
     from utils.logger import setup_logger, get_logger
     bootstrap_logger = setup_logger()
     bootstrap_logger.info("=" * 60)
     bootstrap_logger.info(f"ERP Migration Data Validator V2 — starting (version {__version__})")
     bootstrap_logger.info(f"Config: {config_path}")
 
-    bootstrap_logger.info("Step 1 — Building AI Provider Registry")
-    from registry.provider_registry import ProviderRegistry
-    provider_registry = ProviderRegistry()
-    provider_registry.register_builtins()
-
     # -----------------------------------------------------------------------
-    # 2  Load and validate technical configuration (FS 8.2)
+    # 1  Load and validate technical configuration (FS 8.1)
     # -----------------------------------------------------------------------
-    bootstrap_logger.info("Step 2 — Loading and validating technical configuration")
+    bootstrap_logger.info("Step 1 — Loading and validating technical configuration")
     from config.config_loader import ConfigLoader
     try:
-        config = ConfigLoader().load(config_path, provider_registry)
+        config = ConfigLoader().load(config_path)
     except (FileNotFoundError, ValueError) as exc:
         bootstrap_logger.error(f"Configuration error: {exc}")
         print(f"\nConfiguration error:\n{exc}", file=sys.stderr)
         return 1
 
     # Re-setup logger with the correct log file from config — replays
-    # everything buffered above into it first (FS 8.12.2).
+    # everything buffered above into it first (FS 8.11.2).
     setup_logger(config.log_file)
     logger = get_logger()
     logger.info("  Configuration loaded successfully")
 
-    # --- AI connectivity pre-flight check (FS 3.4/3.8/8.2.1) ---
-    if config.ai_enabled and config.ai_connection_test_prompt:
-        logger.info("  Testing AI connectivity (ai_connection_test_prompt)")
-        from utils.ai_client import AIClientError, test_connection
-        try:
-            test_connection(config, config.ai_connection_test_prompt)
-            logger.info("  AI connectivity check passed")
-        except AIClientError as exc:
-            logger.error(f"AI connectivity check failed: {exc}")
-            print(f"\nConfiguration error: AI connectivity check failed:\n{exc}", file=sys.stderr)
-            return 1
-
     # -----------------------------------------------------------------------
-    # 3  ExternalFiles and ImportSpec metadata — structural checks (FS 8.3),
+    # 2  ExternalFiles and ImportSpec metadata — structural checks (FS 8.2),
     #    before touching the filesystem (no copy, no import yet)
     # -----------------------------------------------------------------------
     from workbook.workbook_manager import WorkbookManager
     from metadata.metadata_reader  import MetadataReader
 
-    logger.info("Step 3 — Validating ExternalFiles and ImportSpec metadata (structural)")
+    logger.info("Step 2 — Validating ExternalFiles and ImportSpec metadata (structural)")
     try:
         # We need to open the source workbook briefly to read ExternalFiles/ImportSpec
         from workbook.excel_utils import open_workbook
@@ -142,9 +117,9 @@ def main() -> int:
         return 1
 
     # -----------------------------------------------------------------------
-    # 4  Copy input workbook to output path (FS 8.4)
+    # 3  Copy input workbook to output path (FS 8.3)
     # -----------------------------------------------------------------------
-    logger.info("Step 4 — Copying input workbook to output path")
+    logger.info("Step 3 — Copying input workbook to output path")
     wb_manager = WorkbookManager(config)
     try:
         workbook = wb_manager.copy_and_open()
@@ -153,9 +128,9 @@ def main() -> int:
         return 1
 
     # -----------------------------------------------------------------------
-    # 5  Build function registry and validation type registry (FS 8.5)
+    # 4  Build function registry and validation type registry (FS 8.4)
     # -----------------------------------------------------------------------
-    logger.info("Step 5 — Building function registry and validation type registry")
+    logger.info("Step 4 — Building function registry and validation type registry")
 
     from registry.function_registry import FunctionRegistry
     registry = FunctionRegistry()
@@ -179,9 +154,9 @@ def main() -> int:
     )
 
     # -----------------------------------------------------------------------
-    # 6  Import external files as worksheets (FS 8.6, Import Module)
+    # 5  Import external files as worksheets (FS 8.5, Import Module)
     # -----------------------------------------------------------------------
-    logger.info("Step 6 — Importing external files")
+    logger.info("Step 5 — Importing external files")
     from importer.importer import Importer
     ef_result = {"loaded": [], "failed": [], "failed_sheets": set(), "conversion_warnings": {}}
     if external_files:
@@ -192,7 +167,7 @@ def main() -> int:
                 logger.error(f"  External file import failed: {msg}")
             # Failed imports are logged; we continue — validation/enrichment
             # rules that depend on a failed SheetName are skipped individually
-            # (FS 8.6.4) rather than failing metadata validation for everyone
+            # (FS 8.5.4) rather than failing metadata validation for everyone
         total_warnings = sum(ef_result.get("conversion_warnings", {}).values())
         if total_warnings:
             logger.warning(
@@ -203,9 +178,10 @@ def main() -> int:
         logger.info("  No active external file rules — skipping")
 
     # -----------------------------------------------------------------------
-    # 7  Validate ValidationRules and EnrichmentRules metadata (FS 8.7)
+    # 6  Validate ValidationRules and EnrichmentRules metadata (FS 8.6),
+    #    then the AI Validation Gateway readiness check (FS 8.6.4)
     # -----------------------------------------------------------------------
-    logger.info("Step 7 — Validating rules metadata")
+    logger.info("Step 6 — Validating rules metadata")
     reader = MetadataReader(workbook)
     validation_rules  = reader.read_validation_rules()
     enrichment_rules  = reader.read_enrichment_rules()
@@ -217,13 +193,39 @@ def main() -> int:
     )
     errors = mv.validate()
 
+    # --- FS 8.6.4: AI Validation Gateway readiness — only after 8.6.1–8.6.3
+    # passed, and only if at least one active AI rule exists. Not installed /
+    # not ready / ready() error terminates here, handled like a metadata
+    # error (console, log, Summary, output saved).
+    from utils.ai_gateway import AIRunState, check_gateway_ready
+    ai_state = AIRunState()
+    has_active_ai_rule = any(
+        str(r.get("Active", "")).strip().upper() == "YES"
+        and str(r.get("ValidationType", "")).strip().upper() == "AI"
+        for r in validation_rules
+    )
+    gateway_failed = False
+    if not errors and has_active_ai_rule:
+        logger.info("  Checking AI Validation Gateway readiness")
+        gateway, gateway_error = check_gateway_ready()
+        if gateway_error:
+            logger.error(gateway_error)
+            errors = [gateway_error]
+            gateway_failed = True
+        else:
+            ai_state.gateway = gateway
+            logger.info("  AI Validation Gateway is ready")
+
     if errors:
-        logger.error("Metadata validation failed. Terminating.")
+        logger.error(
+            "AI Validation Gateway readiness check failed. Terminating."
+            if gateway_failed else "Metadata validation failed. Terminating."
+        )
         print("\nMetadata validation errors:", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
 
-        # FS 8.7: errors are written to the Summary worksheet before
+        # FS 8.6: errors are written to the Summary worksheet before
         # terminating, so the output file explains why it stopped here.
         from output.issues_writer import IssuesWriter
         from output.summary_writer import SummaryWriter
@@ -242,12 +244,12 @@ def main() -> int:
         return 1
 
     # -----------------------------------------------------------------------
-    # 8  Execute enrichments in SequenceNum order (FS 8.8)
+    # 7  Execute enrichments in SequenceNum order (FS 8.7)
     # -----------------------------------------------------------------------
     from output.issues_writer   import IssuesWriter
     from engine.enrichment_engine import EnrichmentEngine
 
-    logger.info("Step 8 — Executing enrichment rules")
+    logger.info("Step 7 — Executing enrichment rules")
     issues_writer     = IssuesWriter(workbook, config)
     enrichment_engine = EnrichmentEngine(workbook, config, registry)
     enrichment_stats  = enrichment_engine.execute(
@@ -255,7 +257,7 @@ def main() -> int:
     )
 
     # -----------------------------------------------------------------------
-    # 9  Execute validations in SequenceNum order (FS 8.9)
+    # 8  Execute validations in SequenceNum order (FS 8.8)
     # -----------------------------------------------------------------------
     from engine.validation_engine import ValidationEngine
     from workbook.excel_utils import normalize_string
@@ -277,9 +279,10 @@ def main() -> int:
             f"{sorted(failed_enrichment_columns)}"
         )
 
-    logger.info("Step 9 — Executing validation rules")
+    logger.info("Step 8 — Executing validation rules")
     validation_engine = ValidationEngine(
-        workbook, config, registry, vtype_registry, issues_writer
+        workbook, config, registry, vtype_registry, issues_writer,
+        ai_state=ai_state,
     )
     validation_stats  = validation_engine.execute(
         validation_rules, failed_enrichment_columns,
@@ -287,21 +290,21 @@ def main() -> int:
     )
 
     # -----------------------------------------------------------------------
-    # 10  Issues worksheet is already written by IssuesWriter during execution (FS 8.10)
+    # 9  Issues worksheet is already written by IssuesWriter during execution (FS 8.9)
     # -----------------------------------------------------------------------
     issues_writer.apply_column_widths()
     logger.info(
-        f"Step 10 — Issues recorded: "
+        f"Step 9 — Issues recorded: "
         f"{issues_writer.error_counter} error(s), "
         f"{issues_writer.warning_counter} warning(s)"
     )
 
     # -----------------------------------------------------------------------
-    # 11  Generate Summary worksheet (FS 8.11)
+    # 10  Generate Summary worksheet (FS 8.10)
     # -----------------------------------------------------------------------
     from output.summary_writer import SummaryWriter
 
-    logger.info("Step 11 — Generating Summary worksheet")
+    logger.info("Step 10 — Generating Summary worksheet")
     summary_writer = SummaryWriter(workbook, config, issues_writer)
     summary_writer.write(
         enrichment_stats=enrichment_stats,
@@ -309,12 +312,14 @@ def main() -> int:
         external_files_result=ef_result,
         external_files_rules=external_files,
         start_time=start_time,
+        validation_rules=validation_rules,
+        enrichment_rules=enrichment_rules,
     )
 
     # -----------------------------------------------------------------------
-    # 12  Save workbook
+    # 11  Save workbook
     # -----------------------------------------------------------------------
-    logger.info("Step 12 — Saving output workbook")
+    logger.info("Step 11 — Saving output workbook")
     try:
         wb_manager.save()
     except Exception as exc:

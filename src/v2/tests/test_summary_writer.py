@@ -143,7 +143,7 @@ def test_write_metadata_errors_replaces_existing_summary_sheet(make_workbook, fa
 def test_summary_reports_partial_status_and_rows_unchecked(make_workbook, fake_config):
     """FS section 6.8/8.10: a 'partial' AI rule must be counted distinctly
     from executed/skipped/failed, and the count of never-checked rows
-    must be reported alongside the issue count from successful batches."""
+    must be reported alongside the rule's issue count."""
     wb = make_workbook()
     sheet = wb.create_sheet("Items")
     sheet.append(["ItemId"])
@@ -166,7 +166,7 @@ def test_summary_reports_partial_status_and_rows_unchecked(make_workbook, fake_c
     assert "partial" in values
     assert 3 in values  # rows_unchecked
     assert any("partial: 1" in str(v) for v in values)
-    # partial rule's issues (from its successful batch) must still be reported
+    # partial rule's issues must still be reported
     assert 1 in values
 
 
@@ -182,3 +182,50 @@ def test_write_does_not_crash_with_failed_rules(make_workbook, fake_config):
               external_files_rules=[{"SequenceNum": 1, "Active": "Yes", "FilePath": "y.csv"}],
               start_time=datetime(2026, 1, 1))
     assert "Summary" in wb.sheetnames
+
+
+# --- FS 8.11 Worksheet statistics (v2_11_r0) ---
+
+def _summary_rows(wb):
+    return [[c.value for c in row] for row in wb["Summary"].iter_rows()]
+
+
+def test_worksheet_statistics_lists_target_and_reference_sheets(make_workbook, fake_config):
+    wb = make_workbook()
+    items = wb.create_sheet("Items")
+    for r in (["ItemId"], ["A1"], ["A2"], ["A3"]):
+        items.append(r)
+    cats = wb.create_sheet("Categories")
+    for r in (["CatId"], ["C1"]):
+        cats.append(r)
+    unused = wb.create_sheet("Unused")
+    unused.append(["X"])
+    iw = IssuesWriter(wb, fake_config)
+    sw = SummaryWriter(wb, fake_config, iw)
+    vrules = [
+        {"Active": "Yes", "SheetName": "items", "ReferenceDataSheet": "Categories"},
+        {"Active": "Yes", "SheetName": "ITEMS", "ReferenceDataSheet": None},   # same sheet again
+        {"Active": "Yes", "SheetName": "Items", "ReferenceDataSheet": "Gone"},  # failed import: not listed
+        {"Active": "No",  "SheetName": "Unused", "ReferenceDataSheet": ""},    # inactive: not listed
+    ]
+    erules = [{"Active": "Yes", "SheetName": "Items"}]
+    sw.write([], [], {"loaded": [], "failed": [], "conversion_warnings": {}}, [],
+             start_time=datetime(2026, 1, 1),
+             validation_rules=vrules, enrichment_rules=erules)
+    rows = _summary_rows(wb)
+    start = next(i for i, r in enumerate(rows) if r[0] == "Worksheet Statistics")
+    assert rows[start + 1][:2] == ["SheetName", "DataRows"]
+    assert rows[start + 2][:2] == ["Items", 3]
+    assert rows[start + 3][:2] == ["Categories", 1]
+    assert rows[start + 4][0] == "Worksheets: 2"
+
+
+def test_worksheet_statistics_empty_when_no_rules_given(make_workbook, fake_config):
+    wb = make_workbook()
+    iw = IssuesWriter(wb, fake_config)
+    SummaryWriter(wb, fake_config, iw).write(
+        [], [], {"loaded": [], "failed": [], "conversion_warnings": {}}, [],
+        start_time=datetime(2026, 1, 1))
+    rows = _summary_rows(wb)
+    start = next(i for i, r in enumerate(rows) if r[0] == "Worksheet Statistics")
+    assert rows[start + 2][0] == "Worksheets: 0"

@@ -35,3 +35,25 @@ def parse_bool(value: Any, *, field_name: str = "value") -> bool:
             f"(expected one of: true/false, yes/no, 1/0)"
         )
     return bool(value)
+
+# ExternalFiles.CSVDelimiter (FS 5.1, 8.3.1): visible symbols, or words.
+# Space and tab are accepted only as words — they are invisible in a cell,
+# and the cell value is trimmed, so a lone space or tab reads as empty.
+CSV_DELIMITER_SYMBOLS = {",", ";", "|", ":"}
+CSV_DELIMITER_WORDS = {
+    "comma": ",", "semicolon": ";", "pipe": "|",
+    "colon": ":", "space": " ", "tab": "\t",
+}
+
+
+def resolve_csv_delimiter(value: Any) -> str | None:
+    """
+    Map a CSVDelimiter cell value to the actual delimiter character, or
+    None if the value is empty or not supported. Words are case-insensitive.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text in CSV_DELIMITER_SYMBOLS:
+        return text
+    return CSV_DELIMITER_WORDS.get(text.lower())

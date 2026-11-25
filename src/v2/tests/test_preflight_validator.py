@@ -397,3 +397,30 @@ def test_missing_csvencoding_header_is_error(make_workbook, sheet_factory, tmp_p
     )
     errors = PreflightValidator(wb, config=None).validate()
     assert any('column "CSVEncoding" not found' in e for e in errors)
+
+
+# --- FS v2_12_r0: CSVDelimiter symbols and words ---
+
+import pytest
+
+
+@pytest.mark.parametrize("delim", [",", ";", "|", ":", "comma", "Semicolon", "PIPE",
+                                   "colon", "space", "Tab", " tab "])
+def test_csv_supported_delimiters_pass(make_workbook, sheet_factory, tmp_path, delim):
+    f = tmp_path / "a.csv"; f.write_text("a\n1\n")
+    wb = build_wb(make_workbook, sheet_factory, ef_rows=[
+        [1, "Items", str(f), "csv", "Yes", "", delim, "utf-8"],
+    ])
+    errors = PreflightValidator(wb, config=None).validate()
+    assert not any("CSVDelimiter" in e for e in errors)
+
+
+@pytest.mark.parametrize("delim", [" ", "\t"])
+def test_csv_invisible_delimiter_character_reads_as_empty(make_workbook, sheet_factory, tmp_path, delim):
+    """Space and tab must be written as words; the bare character is trimmed away."""
+    f = tmp_path / "a.csv"; f.write_text("a\n1\n")
+    wb = build_wb(make_workbook, sheet_factory, ef_rows=[
+        [1, "Items", str(f), "csv", "Yes", "", delim, "utf-8"],
+    ])
+    errors = PreflightValidator(wb, config=None).validate()
+    assert any("CSVDelimiter is required" in e for e in errors)

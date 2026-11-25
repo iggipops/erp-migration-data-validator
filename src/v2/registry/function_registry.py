@@ -20,6 +20,7 @@ class FunctionRegistry:
         self._registry: dict[str, callable] = {}
         self._required_params: dict[str, list] = {}
         self._metadata_check_fns: dict[str, callable] = {}
+        self._builtin: set[str] = set()
 
     # -----------------------------------------------------------------------
     # Registration
@@ -35,6 +36,8 @@ class FunctionRegistry:
             return
         self._registry[key] = func
         self._required_params[key] = required_params or []
+        if source == "built-in":
+            self._builtin.add(key)
         self.logger.debug(f"Registered function '{name}' [{source}]")
 
     def register_builtins(self) -> None:
@@ -104,6 +107,13 @@ class FunctionRegistry:
 
     def has(self, name: str) -> bool:
         return name.strip().lower() in self._registry
+
+    def is_builtin(self, name: str) -> bool:
+        """True for a function bundled with the framework (FS 7.1), False
+        for a custom function or an unknown name. Built-in functions take
+        their parameters from FunctionArguments; custom functions from
+        config.yaml only (FS 7.2)."""
+        return name.strip().lower() in self._builtin
 
     def list_names(self) -> list[str]:
         return list(self._registry.keys())

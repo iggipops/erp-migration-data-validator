@@ -3,7 +3,10 @@ import yaml
 from openpyxl import Workbook, load_workbook
 
 import erp_migration_data_validator
-import utils.ai_client as ai_client
+import types
+
+import utils.ai_gateway as ai_gateway
+from fake_gateway import FakeGateway
 
 
 def build_input_workbook(path):
@@ -346,82 +349,123 @@ def test_step6_metadata_failure_still_writes_summary_and_saves_output(tmp_path, 
     assert any("TERMINATED" in str(v) for v in values)
 
 
-def test_ai_connectivity_check_failure_terminates_before_copy(tmp_path, monkeypatch):
-    """FS 3.4/3.8/8.1: a failed ai_connection_test_prompt check terminates
-    processing immediately, same treatment as any other config error — the
-    output file must not be created."""
+# --- AI Validation Gateway (FS 2.6.3, 6.8, 8.6.4) --------------------------
+
+AI_FUNCTION_FILE = '''
+def ai_demo(context):
+    rows = [(r, {"ItemId": v}) for r, v in zip(context["row_ids"], context["named_columns"]["ItemId"])]
+    answer = context["ai_check"](rows, "Is this a good item id?")
+    out = []
+    for r in context["row_ids"]:
+        status, text = answer[r]
+        out.append(True if status == "passed" else (False, text) if status == "failed" else (None, text))
+    return out
+'''
+
+
+def build_ai_run(tmp_path, monkeypatch, active="Yes"):
     input_file  = tmp_path / "input.xlsx"
     output_file = tmp_path / "output.xlsx"
-    log_file    = tmp_path / "run.log"
     custom_dir  = tmp_path / "custom_functions"
     custom_dir.mkdir()
+    (custom_dir / "ai_demo.py").write_text(AI_FUNCTION_FILE)
 
-    build_input_workbook(input_file)
+    wb = Workbook()
+    wb.remove(wb.active)
+    items = wb.create_sheet("Items")
+    items.append(["ItemId"])
+    for v in ("A1", "A2", "A3"):
+        items.append([v])
+    vr = wb.create_sheet("ValidationRules")
+    vr.append(["SequenceNum", "RuleCode", "RuleName", "SheetName", "ColumnName",
+               "ValidationType", "Severity", "Color", "Active",
+               "ReferenceDataSheet", "ReferenceDataColumn", "CustomFunctionName"])
+    vr.append([1, "AI1", "AI check", "Items", "ItemId", "AI", "WARNING", "YELLOW", active, "", "", "ai_demo"])
+    vr.append([2, "E1", "Not empty", "Items", "ItemId", "EMPTY", "ERROR", "RED", "Yes", "", "", ""])
+    er = wb.create_sheet("EnrichmentRules")
+    er.append(["SequenceNum", "RuleCode", "RuleName", "SheetName", "TargetColumn",
+               "CustomFunctionName", "FunctionArguments", "Active", "Color"])
+    wb.save(input_file)
 
     config_data = {
         "input_file": str(input_file),
         "output_file": str(output_file),
-        "log_file": str(log_file),
+        "log_file": str(tmp_path / "run.log"),
         "custom_functions_directory": str(custom_dir),
-        "ai_enabled": True,
-        "ai_model": "fake-model",
-        "ai_api_key": "fake-key",
-        "ai_provider": "anthropic",
-        "ai_provider_settings": {
-            "anthropic": {"ai_endpoint": "https://example.test", "ai_api_version": "v1"}
-        },
-        "ai_connection_test_prompt": "Respond with OK.",
+        "ai_enabled": True,              # old key: must be ignored (FS 3.4)
+        "ai_api_key": "not-a-real-key",  # old key: must be ignored (FS 3.4)
     }
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(config_data))
-
-    def always_fails(config, prompt):
-        raise RuntimeError("bad key")
-
-    monkeypatch.setattr(ai_client, "_dispatch", always_fails)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
-
-    exit_code = erp_migration_data_validator.main()
-
-    assert exit_code == 1
-    assert not output_file.exists()
+    return output_file
 
 
-def test_ai_connectivity_check_success_allows_run_to_continue(tmp_path, monkeypatch):
-    input_file  = tmp_path / "input.xlsx"
-    output_file = tmp_path / "output.xlsx"
-    log_file    = tmp_path / "run.log"
-    custom_dir  = tmp_path / "custom_functions"
-    custom_dir.mkdir()
+def use_gateway(monkeypatch, fake):
+    """Install `fake` as the gateway package for this test."""
+    name = "fake_ai_validation_gateway_for_tests"
+    module = types.ModuleType(name)
+    module.ready = fake.ready
+    module.check = fake.check
+    module.__spec__ = types.SimpleNamespace(name=name)
+    monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(ai_gateway, "GATEWAY_PACKAGE", name)
 
-    build_input_workbook(input_file)
 
-    config_data = {
-        "input_file": str(input_file),
-        "output_file": str(output_file),
-        "log_file": str(log_file),
-        "custom_functions_directory": str(custom_dir),
-        "ai_enabled": True,
-        "ai_model": "fake-model",
-        "ai_api_key": "fake-key",
-        "ai_provider": "anthropic",
-        "ai_provider_settings": {
-            "anthropic": {"ai_endpoint": "https://example.test", "ai_api_version": "v1"}
-        },
-        "ai_connection_test_prompt": "Respond with OK.",
-    }
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(yaml.safe_dump(config_data))
+def summary_values(output_file):
+    ws = load_workbook(str(output_file))["Summary"]
+    return [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
 
-    monkeypatch.setattr(ai_client, "_dispatch", lambda config, prompt: "OK")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
 
-    exit_code = erp_migration_data_validator.main()
+def summary_status(output_file, rule_code):
+    ws = load_workbook(str(output_file))["Summary"]
+    for row in ws.iter_rows():
+        if row[1].value == rule_code:
+            return row[5].value
+    return None
 
-    assert exit_code == 0
+
+def test_active_ai_rule_without_gateway_terminates_at_step6(tmp_path, monkeypatch):
+    output_file = build_ai_run(tmp_path, monkeypatch)
+    monkeypatch.setattr(ai_gateway, "GATEWAY_PACKAGE", "surely_not_an_installed_package_xyz")
+
+    assert erp_migration_data_validator.main() == 1
     assert output_file.exists()
+    values = summary_values(output_file)
+    assert "AI Validation Gateway is not installed" in values
+    assert any("TERMINATED" in v for v in values)
+
+
+def test_gateway_not_ready_terminates_at_step6(tmp_path, monkeypatch):
+    output_file = build_ai_run(tmp_path, monkeypatch)
+    use_gateway(monkeypatch, FakeGateway(ready_ok=False, ready_reason="API key missing"))
+
+    assert erp_migration_data_validator.main() == 1
+    assert "AI Validation Gateway is not ready: API key missing" in summary_values(output_file)
+
+
+def test_no_active_ai_rule_runs_without_gateway(tmp_path, monkeypatch):
+    output_file = build_ai_run(tmp_path, monkeypatch, active="No")
+    monkeypatch.setattr(ai_gateway, "GATEWAY_PACKAGE", "surely_not_an_installed_package_xyz")
+
+    assert erp_migration_data_validator.main() == 0
+    assert summary_status(output_file, "E1") == "executed"
+
+
+def test_ready_gateway_runs_ai_rule_partial(tmp_path, monkeypatch):
+    output_file = build_ai_run(tmp_path, monkeypatch)
+    fake = FakeGateway(verdicts={3: ("failed", "looks odd"), 4: ("not checked", "timeout")})
+    use_gateway(monkeypatch, fake)
+
+    assert erp_migration_data_validator.main() == 0
+    assert fake.ready_calls == 1
+    assert len(fake.calls) == 1
+    assert summary_status(output_file, "AI1") == "partial"
+
+    issues = load_workbook(str(output_file))["Issues"]
+    ai_rows = [[c.value for c in r] for r in issues.iter_rows(min_row=2) if r[5].value == "AI1"]
+    assert [(r[3], r[8]) for r in ai_rows] == [(3, "looks odd"), (4, "Not checked: timeout")]
 
 
 def test_pipeline_fails_cleanly_on_preflight_error(tmp_path, monkeypatch):

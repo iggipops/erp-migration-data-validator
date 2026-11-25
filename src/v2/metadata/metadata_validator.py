@@ -93,6 +93,7 @@ class MetadataValidator:
             return
 
         seq_nums, rule_codes, rule_names = [], [], []
+        rule_keys: list[tuple[int, tuple]] = []
 
         for row in range(2, last_data_row(sheet) + 1):
 
@@ -137,9 +138,14 @@ class MetadataValidator:
             self._check_required(r, row, VALIDATION_RULES_SHEET, "RuleCode", rule_codes)
             self._check_required(r, row, VALIDATION_RULES_SHEET, "RuleName", rule_names)
 
-            # --- SheetName / ColumnName exist in workbook ---
-            sheet_name = str(r.get("SheetName", "")).strip()
-            col_name   = str(r.get("ColumnName", "")).strip()
+            # --- SheetName / ColumnName: not empty, exist in workbook (FS 8.7.1) ---
+            sheet_name = clean_field(r.get("SheetName"))
+            col_name   = clean_field(r.get("ColumnName"))
+
+            if not sheet_name:
+                self.errors.append(f'{VALIDATION_RULES_SHEET} row {row}: SheetName is empty')
+            if not col_name:
+                self.errors.append(f'{VALIDATION_RULES_SHEET} row {row}: ColumnName is empty')
 
             if sheet_name and not sheet_exists(self.workbook, sheet_name):
                 self.errors.append(
@@ -158,7 +164,18 @@ class MetadataValidator:
                         )
 
             # --- ValidationType ---
-            vtype = str(r.get("ValidationType", "")).strip().upper()
+            vtype = clean_field(r.get("ValidationType")).upper()
+
+            # --- Duplicate validation detection key (FS 8.7.3) ---
+            # Empty cells count as the same value; names compare per FS 9.
+            rule_keys.append((row, (
+                normalize_string(sheet_name),
+                normalize_string(col_name),
+                vtype,
+                normalize_string(clean_field(r.get("CustomFunctionName"))),
+                normalize_string(clean_field(r.get("ReferenceDataSheet"))),
+                normalize_string(clean_field(r.get("ReferenceDataColumn"))),
+            )))
             # Use the registry as authoritative source if available,
             # fall back to SUPPORTED_VALIDATION_TYPES constant
             if self.vtype_registry:
@@ -194,7 +211,7 @@ class MetadataValidator:
 
             # --- CustomFunctionName must exist in registry ---
             if vtype == "CUSTOM":
-                fn_name = str(r.get("CustomFunctionName", "")).strip()
+                fn_name = clean_field(r.get("CustomFunctionName"))
                 if is_empty(fn_name):
                     self.errors.append(
                         f'{VALIDATION_RULES_SHEET} row {row}: '
@@ -206,33 +223,10 @@ class MetadataValidator:
                         f'CustomFunctionName "{fn_name}" not found in function registry'
                     )
                 else:
-                    # Check REQUIRED_PARAMS against config.yaml custom_functions block
-                    required = self.registry.get_required_params(fn_name)
-                    if required:
-                        provided = set(
-                            self.config.custom_functions.get(fn_name.strip().lower(), {}).keys()
-                        )
-                        missing = [p for p in required if p not in provided]
-                        if missing:
-                            self.errors.append(
-                                f'{VALIDATION_RULES_SHEET} row {row}: '
-                                f'config.yaml custom_functions.{fn_name.strip().lower()} '
-                                f'is missing required parameter(s): {", ".join(missing)}'
-                            )
-
-                    # Function-specific metadata check hook (FS section 2.6.2)
-                    check_fn = self.registry.get_metadata_check_fn(fn_name)
-                    if check_fn:
-                        extra_errors = check_fn(r, self.workbook, self.config)
-                        for err in (extra_errors or []):
-                            self.errors.append(
-                                f'{VALIDATION_RULES_SHEET} row {row}: {err}'
-                            )
+                    self._check_custom_function(fn_name, r, row, VALIDATION_RULES_SHEET)
 
             # --- AI: ReferenceDataSheet / ReferenceDataColumn (optional, no lookup role,
-            # FS section 6.8/8.6.3) and CustomFunctionName (required only when
-            # ai_enabled=true — a soft-skipped rule when ai_enabled=false is not
-            # held to this check) ---
+            # FS section 6.8/8.6.3) and CustomFunctionName (required, 8.6.3) ---
             if vtype == "AI":
                 ref_sheet  = clean_field(r.get("ReferenceDataSheet"))
                 ref_column = clean_field(r.get("ReferenceDataColumn"))
@@ -276,40 +270,20 @@ class MetadataValidator:
                                 f'in sheet "{ref_sheet}"'
                             )
 
-                # --- CustomFunctionName required only when ai_enabled=true ---
-                if self.config.ai_enabled:
-                    fn_name = str(r.get("CustomFunctionName", "")).strip()
-                    if is_empty(fn_name):
-                        self.errors.append(
-                            f'{VALIDATION_RULES_SHEET} row {row}: '
-                            f'CustomFunctionName is required for AI type when ai_enabled=true'
-                        )
-                    elif not self.registry.has(fn_name):
-                        self.errors.append(
-                            f'{VALIDATION_RULES_SHEET} row {row}: '
-                            f'CustomFunctionName "{fn_name}" not found in function registry'
-                        )
-                    else:
-                        required = self.registry.get_required_params(fn_name)
-                        if required:
-                            provided = set(
-                                self.config.custom_functions.get(fn_name.strip().lower(), {}).keys()
-                            )
-                            missing = [p for p in required if p not in provided]
-                            if missing:
-                                self.errors.append(
-                                    f'{VALIDATION_RULES_SHEET} row {row}: '
-                                    f'config.yaml custom_functions.{fn_name.strip().lower()} '
-                                    f'is missing required parameter(s): {", ".join(missing)}'
-                                )
-
-                        check_fn = self.registry.get_metadata_check_fn(fn_name)
-                        if check_fn:
-                            extra_errors = check_fn(r, self.workbook, self.config)
-                            for err in (extra_errors or []):
-                                self.errors.append(
-                                    f'{VALIDATION_RULES_SHEET} row {row}: {err}'
-                                )
+                # --- CustomFunctionName required (FS 8.6.3) ---
+                fn_name = clean_field(r.get("CustomFunctionName"))
+                if is_empty(fn_name):
+                    self.errors.append(
+                        f'{VALIDATION_RULES_SHEET} row {row}: '
+                        f'CustomFunctionName is required for AI type'
+                    )
+                elif not self.registry.has(fn_name):
+                    self.errors.append(
+                        f'{VALIDATION_RULES_SHEET} row {row}: '
+                        f'CustomFunctionName "{fn_name}" not found in function registry'
+                    )
+                else:
+                    self._check_custom_function(fn_name, r, row, VALIDATION_RULES_SHEET)
 
             # --- REFERENCE: ReferenceDataSheet / ReferenceDataColumn ---
             if vtype == "REFERENCE":
@@ -387,6 +361,12 @@ class MetadataValidator:
         self._check_unique(seq_nums,  VALIDATION_RULES_SHEET, "SequenceNum")
         self._check_unique(rule_codes, VALIDATION_RULES_SHEET, "RuleCode")
         self._check_unique(rule_names, VALIDATION_RULES_SHEET, "RuleName")
+        self._check_duplicate_keys(
+            rule_keys, VALIDATION_RULES_SHEET,
+            "duplicate validation rule (same SheetName, ColumnName, "
+            "ValidationType, CustomFunctionName, ReferenceDataSheet and "
+            "ReferenceDataColumn)",
+        )
 
     # -----------------------------------------------------------------------
     # EnrichmentRules
@@ -423,6 +403,7 @@ class MetadataValidator:
             return
 
         seq_nums, rule_codes, rule_names = [], [], []
+        target_keys: list[tuple[int, tuple]] = []
         all_enrichment_columns = MANDATORY_ENRICHMENT_COLUMNS + CONDITIONAL_ENRICHMENT_COLUMNS
 
         for row in range(2, last_data_row(sheet) + 1):
@@ -465,9 +446,19 @@ class MetadataValidator:
             self._check_required(r, row, ENRICHMENT_RULES_SHEET, "RuleCode", rule_codes)
             self._check_required(r, row, ENRICHMENT_RULES_SHEET, "RuleName", rule_names)
 
-            # --- SheetName / TargetColumn ---
-            sheet_name  = str(r.get("SheetName", "")).strip()
-            target_col  = str(r.get("TargetColumn", "")).strip()
+            # --- SheetName / TargetColumn: not empty (FS 8.7.1) ---
+            sheet_name  = clean_field(r.get("SheetName"))
+            target_col  = clean_field(r.get("TargetColumn"))
+
+            if not sheet_name:
+                self.errors.append(f'{ENRICHMENT_RULES_SHEET} row {row}: SheetName is empty')
+            if not target_col:
+                self.errors.append(f'{ENRICHMENT_RULES_SHEET} row {row}: TargetColumn is empty')
+            if sheet_name and target_col:
+                # Duplicate target detection key (FS 8.7.2)
+                target_keys.append(
+                    (row, (normalize_string(sheet_name), normalize_string(target_col)))
+                )
 
             if sheet_name and not sheet_exists(self.workbook, sheet_name):
                 self.errors.append(
@@ -488,8 +479,8 @@ class MetadataValidator:
             self._check_color(r, row, ENRICHMENT_RULES_SHEET, required=False)
 
             # --- CustomFunctionName ---
-            fn_name = str(r.get("CustomFunctionName", "")).strip()
-            if is_empty(fn_name):
+            fn_name = clean_field(r.get("CustomFunctionName"))
+            if not fn_name:
                 self.errors.append(
                     f'{ENRICHMENT_RULES_SHEET} row {row}: CustomFunctionName is required'
                 )
@@ -498,11 +489,13 @@ class MetadataValidator:
                     f'{ENRICHMENT_RULES_SHEET} row {row}: '
                     f'CustomFunctionName "{fn_name}" not found in function registry'
                 )
-            else:
-                # Check REQUIRED_PARAMS against FunctionArguments
+            elif self.registry.is_builtin(fn_name):
+                # Built-in: REQUIRED_PARAMS checked against FunctionArguments
+                # (FS 8.7.2). A built-in with no required parameters, such as
+                # COUNTER, takes an empty FunctionArguments (FS 7.1.2).
                 required = self.registry.get_required_params(fn_name)
                 if required:
-                    fn_args_str = str(r.get("FunctionArguments", "") or "").strip()
+                    fn_args_str = clean_field(r.get("FunctionArguments"))
                     if not fn_args_str:
                         self.errors.append(
                             f'{ENRICHMENT_RULES_SHEET} row {row}: '
@@ -510,7 +503,6 @@ class MetadataValidator:
                             f'(required parameters: {", ".join(required)})'
                         )
                     else:
-                        # Parse and check each required param is present
                         provided = set()
                         for part in fn_args_str.split(";"):
                             if "=" in part:
@@ -522,10 +514,18 @@ class MetadataValidator:
                                 f'FunctionArguments for "{fn_name}" is missing '
                                 f'required parameter(s): {", ".join(missing)}'
                             )
+            else:
+                # Custom: parameters come from config.yaml only; FunctionArguments
+                # is ignored and not checked (FS 7.2, 8.7.2).
+                self._check_custom_function(fn_name, r, row, ENRICHMENT_RULES_SHEET)
 
         self._check_unique(seq_nums,   ENRICHMENT_RULES_SHEET, "SequenceNum")
         self._check_unique(rule_codes, ENRICHMENT_RULES_SHEET, "RuleCode")
         self._check_unique(rule_names, ENRICHMENT_RULES_SHEET, "RuleName")
+        self._check_duplicate_keys(
+            target_keys, ENRICHMENT_RULES_SHEET,
+            "duplicate enrichment target (same SheetName and TargetColumn)",
+        )
 
     # -----------------------------------------------------------------------
     # Helpers
@@ -589,6 +589,44 @@ class MetadataValidator:
                 f'Color "{color}" is not a known color name or a 6-digit hex '
                 f'code without "#" (e.g. FF0000)'
             )
+
+    def _check_custom_function(self, fn_name: str, r: dict, row: int, sheet_name: str) -> None:
+        """
+        Checks for a custom function referenced by a rule row (FS 2.6.2,
+        7.2.1): REQUIRED_PARAMS against its config.yaml block, then its
+        optional metadata-check function. Each hook message is prefixed
+        with the rules worksheet and row number.
+        """
+        key = fn_name.strip().lower()
+        required = self.registry.get_required_params(fn_name)
+        if required:
+            provided = set(self.config.custom_functions.get(key, {}).keys())
+            missing = [p for p in required if p not in provided]
+            if missing:
+                self.errors.append(
+                    f'{sheet_name} row {row}: '
+                    f'config.yaml custom_functions.{key} '
+                    f'is missing required parameter(s): {", ".join(missing)}'
+                )
+
+        check_fn = self.registry.get_metadata_check_fn(fn_name)
+        if check_fn:
+            extra_errors = check_fn(r, self.workbook, self.config)
+            for err in (extra_errors or []):
+                self.errors.append(f'{sheet_name} row {row}: {err}')
+
+    def _check_duplicate_keys(
+        self, keyed_rows: list[tuple[int, tuple]], sheet_name: str, what: str
+    ) -> None:
+        """Reports every group of active rows sharing one key, naming the rows."""
+        groups: dict[tuple, list[int]] = {}
+        for row, key in keyed_rows:
+            groups.setdefault(key, []).append(row)
+        for rows in groups.values():
+            if len(rows) > 1:
+                self.errors.append(
+                    f'{sheet_name} rows {", ".join(str(r) for r in rows)}: {what}'
+                )
 
     def _check_unique(self, values: list, sheet_name: str, col: str) -> None:
         if len(values) != len(set(values)):

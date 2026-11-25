@@ -232,3 +232,36 @@ def test_missing_or_unsupported_encoding_is_named_import_failure(make_workbook, 
         assert result["loaded"] == []
         assert result["failed_sheets"] == {"Items"}
         assert "CSVEncoding" in result["failed"][0]
+
+
+# --- FS v2_12_r0: CSVDelimiter words, tab ---
+
+import pytest
+
+
+@pytest.mark.parametrize("word,sep", [("tab", "\t"), ("space", " "), ("PIPE", "|"),
+                                      ("semicolon", ";"), (";", ";")])
+def test_csv_delimiter_words(make_workbook, fake_config, tmp_path, word, sep):
+    f = tmp_path / "items.csv"
+    f.write_text(f"ItemId{sep}Qty\nA1{sep}5\nA2{sep}10\n")
+    wb = make_workbook()
+    rules = [{"SequenceNum": 1, "SheetName": "Items", "FilePath": str(f),
+              "Format": "csv", "Active": "Yes", "CSVDelimiter": word,
+              "CSVEncoding": "utf-8", "OriginalSheetName": ""}]
+    result = Importer(wb, fake_config).import_external_files(rules, [])
+    assert result["loaded"] == ["Items"]
+    ws = wb["Items"]
+    assert [c.value for c in ws[1]] == ["ItemId", "Qty"]
+    assert ws.cell(row=3, column=2).value == "10"
+
+
+def test_unsupported_delimiter_fails_import_not_silent_comma(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text("ItemId~Qty\nA1~5\n")
+    wb = make_workbook()
+    rules = [{"SequenceNum": 1, "SheetName": "Items", "FilePath": str(f),
+              "Format": "csv", "Active": "Yes", "CSVDelimiter": "~",
+              "CSVEncoding": "utf-8", "OriginalSheetName": ""}]
+    result = Importer(wb, fake_config).import_external_files(rules, [])
+    assert result["loaded"] == []
+    assert "Items" not in wb.sheetnames

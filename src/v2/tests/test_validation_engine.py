@@ -1,4 +1,6 @@
 from engine.validation_engine import ValidationEngine
+from fake_gateway import FakeGateway
+from utils.ai_gateway import AIRunState
 
 
 def make_rule(**overrides):
@@ -97,75 +99,92 @@ def test_reference_rule_depending_on_failed_reference_sheet_is_skipped_not_faile
     assert stats[0]["status"] == "skipped"
 
 
-def test_ai_rule_skipped_when_ai_disabled(make_workbook, sheet_factory, fake_config,
-                                            issues_writer_factory, fn_registry, vtype_registry):
-    wb = make_workbook()
-    sheet_factory(wb, "Items", [["ItemId"], ["A1"]])
-    iw = issues_writer_factory(wb, fake_config)
-    fake_config.ai_enabled = False
-    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
-    rule = make_rule(ValidationType="AI", CustomFunctionName="unused_fn")
-    stats = engine.execute([rule])
-    assert stats[0]["status"] == "skipped"
+def ai_fn_sending_all(context):
+    """AI function: sends every row, maps the answer per FS 6.8."""
+    answer = context["ai_check"]([(r, {"ItemId": "x"}) for r in context["row_ids"]], "p")
+    return [True if s == "passed" else (False, t) if s == "failed" else (None, t)
+            for s, t in (answer[r] for r in context["row_ids"])]
 
 
-def test_ai_rule_partial_status_when_some_batches_fail(make_workbook, sheet_factory, fake_config,
-                                                          issues_writer_factory, fn_registry, vtype_registry):
-    """FS section 6.8: some rows verdicted (issues recorded), some rows
-    unresolved (batch failed) -> overall rule status is 'partial', not
-    'failed', and issues from the successful rows are kept."""
+def ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gateway):
+    fn_registry.register("fake_ai_fn", ai_fn_sending_all, source="test")
+    return ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw,
+                            ai_state=AIRunState(gateway))
+
+
+def test_ai_rule_partial_status_when_some_rows_not_checked(make_workbook, sheet_factory, fake_config,
+                                                           issues_writer_factory, fn_registry, vtype_registry):
+    """FS 6.8: some sent rows got no verdict -> partial; issues for the
+    failed row and for the not-checked row."""
     wb = make_workbook()
     sheet_factory(wb, "Items", [["ItemId"], ["A1"], ["A2"], ["A3"]])
     iw = issues_writer_factory(wb, fake_config)
-    fake_config.ai_enabled = True
-
-    def fake_ai_fn(context):
-        return [True, (False, "mismatch"), None]
-
-    fn_registry.register("fake_ai_fn", fake_ai_fn, source="test")
-    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
-    rule = make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")
-    stats = engine.execute([rule])
+    gw = FakeGateway(verdicts={3: ("failed", "mismatch"), 4: ("not checked", "timeout")})
+    engine = ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gw)
+    stats = engine.execute([make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")])
     assert stats[0]["status"] == "partial"
-    assert stats[0]["issue_count"] == 1
+    assert stats[0]["issue_count"] == 2
     assert stats[0]["rows_unchecked"] == 1
 
 
-def test_ai_rule_failed_status_when_all_batches_fail(make_workbook, sheet_factory, fake_config,
-                                                       issues_writer_factory, fn_registry, vtype_registry):
+def test_ai_rule_failed_status_when_no_sent_row_checked(make_workbook, sheet_factory, fake_config,
+                                                        issues_writer_factory, fn_registry, vtype_registry):
     wb = make_workbook()
     sheet_factory(wb, "Items", [["ItemId"], ["A1"], ["A2"]])
     iw = issues_writer_factory(wb, fake_config)
-    fake_config.ai_enabled = True
-
-    def fake_ai_fn(context):
-        return [None, None]
-
-    fn_registry.register("fake_ai_fn", fake_ai_fn, source="test")
-    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
-    rule = make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")
-    stats = engine.execute([rule])
+    gw = FakeGateway(verdicts={2: ("not checked", "x"), 3: ("not checked", "y")})
+    engine = ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gw)
+    stats = engine.execute([make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")])
     assert stats[0]["status"] == "failed"
     assert stats[0]["issue_count"] == 0
 
 
-def test_ai_rule_executed_status_when_all_batches_succeed(make_workbook, sheet_factory, fake_config,
-                                                            issues_writer_factory, fn_registry, vtype_registry):
+def test_ai_rule_executed_status_when_all_rows_checked(make_workbook, sheet_factory, fake_config,
+                                                       issues_writer_factory, fn_registry, vtype_registry):
     wb = make_workbook()
     sheet_factory(wb, "Items", [["ItemId"], ["A1"], ["A2"]])
     iw = issues_writer_factory(wb, fake_config)
-    fake_config.ai_enabled = True
-
-    def fake_ai_fn(context):
-        return [True, (False, "bad")]
-
-    fn_registry.register("fake_ai_fn", fake_ai_fn, source="test")
-    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
-    rule = make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")
-    stats = engine.execute([rule])
+    gw = FakeGateway(verdicts={3: ("failed", "bad")})
+    engine = ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gw)
+    stats = engine.execute([make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn")])
     assert stats[0]["status"] == "executed"
     assert stats[0]["issue_count"] == 1
     assert stats[0]["rows_unchecked"] == 0
+
+
+def test_ai_unavailable_fails_later_ai_rules_without_calling_them(
+        make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry, vtype_registry):
+    """FS 6.8: the rule running when the flag comes keeps its verdicts
+    (partial); every later AI rule is failed without calling its function;
+    non-AI rules still run."""
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId", "Other"], ["A1", "x"], ["A2", "x"]])
+    iw = issues_writer_factory(wb, fake_config)
+    gw = FakeGateway(verdicts={3: ("not checked", "quota exhausted")}, unavailable="quota exhausted")
+    engine = ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gw)
+    rules = [
+        make_rule(SequenceNum=1, RuleCode="AI1", RuleName="a1", ValidationType="AI", CustomFunctionName="fake_ai_fn"),
+        make_rule(SequenceNum=2, RuleCode="AI2", RuleName="a2", ValidationType="AI", CustomFunctionName="fake_ai_fn"),
+        make_rule(SequenceNum=3, RuleCode="E1", RuleName="e1", ValidationType="EMPTY"),
+    ]
+    stats = engine.execute(rules)
+    assert [s["status"] for s in stats] == ["partial", "failed", "executed"]
+    assert len(gw.calls) == 1
+
+
+def test_ai_rule_skipped_when_reference_data_sheet_failed_to_import(
+        make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry, vtype_registry):
+    """FS 6.8 / 8.5.4: ReferenceDataSheet is the AI rule's opt-in
+    failed-import protection."""
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId"], ["A1"]])
+    iw = issues_writer_factory(wb, fake_config)
+    gw = FakeGateway()
+    engine = ai_engine(wb, fake_config, fn_registry, vtype_registry, iw, gw)
+    rule = make_rule(ValidationType="AI", CustomFunctionName="fake_ai_fn", ReferenceDataSheet="Cats")
+    stats = engine.execute([rule], failed_sheets={"Cats"})
+    assert stats[0]["status"] == "skipped"
+    assert gw.calls == []
 
 
 def test_rule_depending_on_failed_enrichment_column_is_skipped(make_workbook, sheet_factory, fake_config,

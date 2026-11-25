@@ -168,3 +168,41 @@ def test_color_fills_generated_header_and_data_cells(
     for fill in _saved_column_fills(wb, tmp_path, col_idx=2, rows=3):
         assert fill.fill_type == "solid"
         assert fill.start_color.rgb == "00" + expected_rgb
+
+
+# --- FS v2_11_r0: technical_config source (FS 7.2.3) ---
+
+def test_custom_function_takes_config_yaml_even_when_arguments_filled(
+    make_workbook, sheet_factory, fake_config, fn_registry
+):
+    """Before v2_11_r0 a filled FunctionArguments won over config.yaml for a
+    custom function. Now custom functions read config.yaml only."""
+    seen = {}
+
+    def myfn(context):
+        seen["cfg"] = context["technical_config"]
+        return ["x"] * len(context["worksheet_data"])
+
+    fn_registry.register("myfn", myfn, source="test.py")
+    fake_config.custom_functions = {"myfn": {"pattern": "FROM_YAML"}}
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId"], ["A1"]])
+    stats = EnrichmentEngine(wb, fake_config, fn_registry).execute([
+        make_rule(CustomFunctionName="myfn", FunctionArguments="pattern=FROM_SHEET")
+    ])
+    assert stats[0]["status"] == "executed"
+    assert seen["cfg"] == {"pattern": "FROM_YAML"}
+
+
+def test_builtin_function_takes_function_arguments(
+    make_workbook, sheet_factory, fake_config, fn_registry
+):
+    fake_config.custom_functions = {"concatenate": {"columns": ["Nope"]}}
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId", "Name"], ["A1", "Bolt"]])
+    stats = EnrichmentEngine(wb, fake_config, fn_registry).execute([
+        make_rule(TargetColumn="Full", CustomFunctionName="concatenate",
+                  FunctionArguments="columns=ItemId,Name;separator=_")
+    ])
+    assert stats[0]["status"] == "executed"
+    assert wb["Items"].cell(row=2, column=3).value == "A1_Bolt"

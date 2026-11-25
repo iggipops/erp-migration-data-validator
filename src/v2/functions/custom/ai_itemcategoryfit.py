@@ -5,36 +5,36 @@ Judges whether an item's name is semantically relevant to the category
 it's assigned to, using an AI model. Reference example for AI-flavored
 validation functions (ValidationType = AI).
 
+The function never talks to the AI service: it prepares the rows and the
+prompt and calls context["ai_check"] once (FS 6.8). The validator passes
+them to the AI Validation Gateway and checks the answer.
+
 Logic chain (FS section C.4), for each row on SheetName (source_sheet,
 which must equal SheetName exactly — FS section C.3):
 1. If source_key_column's value is empty, the row is skipped (passes,
-   no issue).
+   no issue, not sent).
 2. The key is looked up in reference_sheet via reference_key_column. If
-   not found, the row is skipped (passes, no issue) — this function's
-   only concern is relevance, not existence.
-3. The text in source_text_column (primary row) and reference_text_column
-   (matched reference row) are read.
-4. Matched pairs are batched (batch_size rows per call, default 20) and
-   sent to the AI service via the shared AI client module.
-5. Alongside each batch, the full reference_text_column list across every
-   row of reference_sheet is also sent (never the key/ID column) — once
-   per batch, not once per row — so the AI can recommend a genuinely
-   better-fitting category.
-6. Rows verdicted F fail; the AI's comment text is written verbatim to
-   the Comment column, no verification against the real category list.
-7. If the AI call fails for a batch, the rows in that batch get no
-   verdict (None) — see validators/builtin/ai.py for how that becomes
-   the rule's 'partial'/'failed' status (FS section 6.8/8.8.2).
+   not found, the row is skipped (passes, no issue, not sent) — this
+   function's only concern is relevance, not existence.
+3-4. For every other row: its row number and two values, each with its
+   column name — the item text (source_text_column) and the assigned
+   category text (reference_text_column).
+5. The prompt is the `prompt` parameter followed by the full list of
+   reference_text_column values across every row of reference_sheet
+   (never the key/ID column).
+6. All rows go to ai_check in one call.
+7-8. passed -> True; failed -> (False, comment) with the AI's comment as
+   returned; not checked -> (None, reason). The rule status is set by the
+   validator (FS 6.8).
 
-Returns a list of results, one per row of context["worksheet_data"]:
-True (pass), (False, comment) (fail), or None (unresolved — batch failed).
+Returns a list of results, one per row of context["worksheet_data"].
 """
 import math
 
 import pandas as pd
 
 from workbook.excel_utils import sheet_exists
-import utils.ai_client as ai_client
+from utils.ai_gateway import PASSED, FAILED
 
 
 REQUIRED_PARAMS = [
@@ -47,7 +47,7 @@ REQUIRED_PARAMS = [
     "reference_text_column",
 ]
 
-DEFAULT_BATCH_SIZE = 20
+CATEGORY_LIST_HEADING = "List of categories:"
 
 
 def check_metadata(rule: dict, workbook, config) -> list[str]:
@@ -68,7 +68,6 @@ def check_metadata(rule: dict, workbook, config) -> list[str]:
     reference_sheet        = str(cfg.get("reference_sheet", "")).strip()
     reference_key_column   = str(cfg.get("reference_key_column", "")).strip()
     reference_text_column  = str(cfg.get("reference_text_column", "")).strip()
-    batch_size             = cfg.get("batch_size", DEFAULT_BATCH_SIZE)
 
     # --- Hard constraint (FS section C.3): source_sheet must equal SheetName ---
     if source_sheet and rule_sheet_name and \
@@ -111,30 +110,22 @@ def check_metadata(rule: dict, workbook, config) -> list[str]:
                 f"'{reference_text_column}' not found in sheet '{reference_sheet}'"
             )
 
-    if batch_size is not None:
-        try:
-            if int(batch_size) <= 0:
-                errors.append("ai_itemcategoryfit: batch_size must be a positive integer")
-        except (ValueError, TypeError):
-            errors.append(
-                f"ai_itemcategoryfit: batch_size '{batch_size}' is not a valid integer"
-            )
-
     return errors
 
 
 def ai_itemcategoryfit(context: dict) -> list:
-    from utils.logger import get_logger
-    logger   = get_logger()
     cfg      = context.get("technical_config", {})
     workbook = context.get("workbook")
-    config   = context.get("config")
     df       = context.get("worksheet_data")  # SheetName's data == source_sheet (C.3)
+    ai_check = context.get("ai_check")
+    row_ids  = context.get("row_ids")
 
-    if df is None or workbook is None or config is None:
+    if df is None or workbook is None or ai_check is None:
         raise ValueError(
-            "ai_itemcategoryfit: worksheet_data, workbook and config are required"
+            "ai_itemcategoryfit: worksheet_data, workbook and ai_check are required"
         )
+    if row_ids is None:
+        row_ids = list(range(2, len(df) + 2))
 
     prompt                 = cfg.get("prompt", "")
     source_key_column      = cfg.get("source_key_column", "")
@@ -142,7 +133,6 @@ def ai_itemcategoryfit(context: dict) -> list:
     reference_sheet        = cfg.get("reference_sheet", "")
     reference_key_column   = cfg.get("reference_key_column", "")
     reference_text_column  = cfg.get("reference_text_column", "")
-    batch_size             = cfg.get("batch_size", DEFAULT_BATCH_SIZE)
 
     _require(prompt, "prompt")
     _require(source_key_column, "source_key_column")
@@ -150,13 +140,6 @@ def ai_itemcategoryfit(context: dict) -> list:
     _require(reference_sheet, "reference_sheet")
     _require(reference_key_column, "reference_key_column")
     _require(reference_text_column, "reference_text_column")
-
-    try:
-        batch_size = int(batch_size) if batch_size else DEFAULT_BATCH_SIZE
-    except (ValueError, TypeError):
-        raise ValueError(f"ai_itemcategoryfit: batch_size '{batch_size}' is not a valid integer")
-    if batch_size <= 0:
-        raise ValueError("ai_itemcategoryfit: batch_size must be a positive integer")
 
     resolved_source_key_col = _resolve_column_name(df.columns, source_key_column)
     if resolved_source_key_col is None:
@@ -189,14 +172,26 @@ def ai_itemcategoryfit(context: dict) -> list:
     reference_lookup = _build_lookup(ref_df, resolved_ref_key_col)
 
     # Step 5: full category-description list across every reference row —
-    # Category Description only, never the key/ID column — sent once per batch.
+    # Category Description only, never the key/ID column — added to the prompt.
     full_reference_text_list = [
         _str(v) for v in ref_df[resolved_ref_text_col].tolist() if not _is_empty(v)
     ]
+    full_prompt = _build_prompt(prompt, full_reference_text_list)
 
-    # --- Steps 1-2: determine which rows actually need an AI verdict ---
-    row_positions: list[int]  = []
-    row_payloads:  list[dict] = []
+    # The two values go to the AI each under its column name. If both
+    # columns happen to have the same name, the reference one gets its
+    # sheet name in front, so neither value is lost.
+    item_key     = str(resolved_source_text_col)
+    category_key = str(resolved_ref_text_col)
+    if item_key.strip().lower() == category_key.strip().lower():
+        category_key = f"{reference_sheet} {category_key}"
+
+    # Default: rows not sent to the AI (steps 1-2) pass without an issue.
+    results: list = [True] * len(df)
+
+    # --- Steps 1-4: decide which rows have something to check ---
+    rows_to_check: list[tuple[int, dict]] = []
+    position_of: dict[int, int] = {}
 
     for pos, (_, row_data) in enumerate(df.iterrows()):
         key_value = _str(row_data.get(resolved_source_key_col)).strip()
@@ -208,36 +203,33 @@ def ai_itemcategoryfit(context: dict) -> list:
         if ref_row is None:
             continue  # step 2: key not found in reference -> pass, no issue
 
-        row_positions.append(pos)
-        row_payloads.append({
-            "item_text":              _str(row_data.get(resolved_source_text_col)),
-            "assigned_category_text": _str(ref_row.get(resolved_ref_text_col)),
-        })
+        row_number = row_ids[pos]
+        position_of[row_number] = pos
+        rows_to_check.append((row_number, {
+            item_key:     _str(row_data.get(resolved_source_text_col)),
+            category_key: _str(ref_row.get(resolved_ref_text_col)),
+        }))
 
-    # Default: rows never sent to the AI (steps 1-2) pass without an issue.
-    results: list = [True] * len(df)
+    # --- Step 6: one call for all rows (FS 6.8) ---
+    answer = ai_check(rows_to_check, full_prompt)
 
-    # --- Steps 3-5: send matched rows to the AI service in batches ---
-    for batch_start in range(0, len(row_payloads), batch_size):
-        batch_positions = row_positions[batch_start:batch_start + batch_size]
-        batch_payloads  = row_payloads[batch_start:batch_start + batch_size]
-
-        try:
-            verdicts = ai_client.send_batch(
-                config, prompt, batch_payloads,
-                reference_context=full_reference_text_list,
-            )
-        except ai_client.AIClientError as exc:
-            logger.warning(f"ai_itemcategoryfit: batch failed — {exc}")
-            for pos in batch_positions:
-                results[pos] = None  # step 7: unresolved — batch failed
-            continue
-
-        # Step 6: F rows fail with the AI's verbatim comment; P rows pass.
-        for pos, (passed, comment) in zip(batch_positions, verdicts):
-            results[pos] = True if passed else (False, comment)
+    # --- Steps 7-8: result -> return value (FS 6.8 table) ---
+    for row_number, (status, text) in answer.items():
+        pos = position_of[row_number]
+        if status == PASSED:
+            results[pos] = True
+        elif status == FAILED:
+            results[pos] = (False, text)
+        else:
+            results[pos] = (None, text)
 
     return results
+
+
+def _build_prompt(prompt: str, categories: list[str]) -> str:
+    lines = [str(prompt).strip(), "", CATEGORY_LIST_HEADING]
+    lines.extend(f"- {c}" for c in categories)
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

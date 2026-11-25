@@ -6,7 +6,7 @@ A metadata-driven validation and enrichment tool for Excel master and transactio
 
 The tool reads an Excel workbook containing your business data alongside metadata rules that define what "valid" means for that data. It runs enrichment functions to generate derived columns, then runs validation rules to check data quality — flagging issues with cell-level highlighting and a Summary worksheet, so problems are visible and traceable before the data ever reaches the ERP system.
 
-Built-in validation types include EMPTY, DUPLICATE, FORMAT, REFERENCE, DATE, NUMERIC, and INTEGER checks, plus an AI-assisted validation type for judgment calls — like flagging an item that looks miscategorized — that plain rule matching can't catch. A ready-to-use AI validation function (`ai_itemcategoryfit`) ships with the tool — usable as-is, and also the reference implementation to follow when writing your own AI-flavored validation functions. Custom, project-specific validation and enrichment functions can be added through an extensibility framework, including a predefined dimension-policy validator covering common ERP dimensional control patterns (SAP, Infor LN, Dynamics AX/D365 style key structures).
+Built-in validation types include EMPTY, NULL, DUPLICATE, DUPLICATE2, FORMAT, REFERENCE, DATE, NUMERIC, and INTEGER checks, CUSTOM for your own validation functions, plus an AI-assisted validation type for judgment calls — like flagging an item that looks miscategorized — that plain rule matching can't catch. A ready-to-use AI validation function (`ai_itemcategoryfit`) ships with the tool — usable as-is once an AI Validation Gateway is installed (see [AI validation](#ai-validation) below), and also the reference implementation to follow when writing your own AI-flavored validation functions. Custom, project-specific validation and enrichment functions can be added through an extensibility framework, including a predefined dimension-policy validator covering common ERP dimensional control patterns (SAP, Infor LN, Dynamics AX/D365 style key structures).
 
 ## What it does not do
 
@@ -19,11 +19,16 @@ This tool sits at one specific point in a migration project: the last validation
 
 ## Why on-site execution matters
 
-The tool runs entirely on your own machine or infrastructure. No data is uploaded anywhere as part of core validation — input files, configuration, and results all stay local. This is intentional: it's built for engagements (particularly in European industrial environments) where client data cannot leave client infrastructure. The one exception is the optional AI validation feature, which, when explicitly enabled, sends the specific data needed for that check to your configured AI provider's API under your own API key — everything else is fully local and this feature can be left disabled entirely.
+The tool runs entirely on your own machine or infrastructure. No data is uploaded anywhere as part of core validation — input files, configuration, and results all stay local. This is intentional: it's built for engagements (particularly in European industrial environments) where client data cannot leave client infrastructure. The one exception is AI validation: an active AI rule sends only the columns it needs, through the AI Validation Gateway, to the AI service the gateway is set up for. Without active AI rules (switch a rule off with Active = No), everything stays fully local.
 
-## AI provider support
+## AI validation
 
-The AI backend is provider-agnostic by design (a pluggable provider registry), but only one provider adapter ships today: Anthropic. Using a different AI service means adding a new provider module — the rest of the framework doesn't need to change.
+AI validation rules (ValidationType `AI`) do not call an AI service directly. They go through a separate Python package, the **AI Validation Gateway**, installed in the same Python environment. The author's gateway is not public.
+
+- Runs without active AI rules do not need the gateway at all.
+- With active AI rules and no gateway, the run stops at start-up with "AI Validation Gateway is not installed".
+
+To build your own gateway, see the contract in [etc/ai_validation_gateway_contract.md](etc/ai_validation_gateway_contract.md): two functions, `ready()` and `check(rows, prompt)`. You can give that document to a coding agent. The author's gateway keeps the API key in the environment variable `AI_GATEWAY_API_KEY`, never in a file.
 
 ## Installation
 
@@ -48,7 +53,7 @@ Copy whichever fits your situation to `config.yaml` and adjust from there:
 cp src/v2/config_universal.example.yaml src/v2/config.yaml
 ```
 
-Edit `config.yaml` to point at your input workbook, output path, and any optional features you want enabled (AI validation, custom functions, etc.). See the Functional Specification in `functional_spec/` for the full configuration reference.
+Edit `config.yaml` to point at your input workbook and output path, and to set up the custom and AI functions you use (`custom_functions`). AI service settings are not in `config.yaml`: they belong to the AI Validation Gateway. See the Functional Specification in `functional_spec/` for the full configuration reference.
 
 The tool does not create its output directory automatically — make sure the folder set as `output_file`'s directory already exists before running, e.g.:
 
@@ -74,7 +79,7 @@ The tool copies your input workbook to the configured output path, applies enric
 
 The full behavior of the tool — every validation type, configuration field, and processing rule — is documented in the Functional Specification:
 
-- [`functional_spec/`](functional_spec/) — the current version is the single file in that folder
+- [`functional_spec/`](functional_spec/) — the current version is the file with the highest version number; earlier versions are kept for reference
 
 ## License
 

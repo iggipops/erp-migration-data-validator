@@ -1,4 +1,5 @@
 from workbook.excel_utils import sheet_to_dataframe, cell_value
+from utils.function_context import build_context
 
 
 def validate(sheet, col_idx, col_name, rule, context):
@@ -20,30 +21,37 @@ def validate(sheet, col_idx, col_name, rule, context):
 
     df = sheet_to_dataframe(sheet)
 
-    fn_name_lower    = fn_name.lower()
-    technical_config = config.custom_functions.get(fn_name_lower, {})
-
-    named_columns = {col: df[col].tolist() for col in df.columns}
-
-    fn_context = {
-        "worksheet_data":   df,
-        "named_columns":    named_columns,
-        "technical_config": technical_config,
-        "workbook":         workbook,
-        "config":           config,
-        "row_ids":          list(range(2, len(df) + 2)),
-    }
+    technical_config = config.custom_functions.get(fn_name.lower(), {})
+    fn_context = build_context(df, technical_config, workbook, config, all_columns=True)
 
     results = func(fn_context)
 
+    if not isinstance(results, (list, tuple)) or len(results) != len(df):
+        # FS 7.2.2 / 8.8.2: one result per data row, or the rule fails —
+        # never a silent partial check of only the rows the list covers.
+        got = len(results) if isinstance(results, (list, tuple)) else type(results).__name__
+        raise ValueError(
+            f"Function '{fn_name}' must return a list with {len(df)} "
+            f"element(s), one per data row, got {got}"
+        )
+
+    # FS 7.2.2 / 8.8.2: None is allowed only from AI functions. Checked for
+    # every row before any issue is written, so a failed rule records none.
+    verdicts = []
     for i, result in enumerate(results):
-        row = i + 2
         if isinstance(result, (list, tuple)) and len(result) == 2:
             passed, comment = result
         else:
-            passed  = bool(result)
-            comment = ""
+            passed, comment = result, ""
+        if passed is None:
+            raise ValueError(
+                f"Function '{fn_name}' returned None for row {i + 2}; "
+                f"None is allowed only from AI validation functions"
+            )
+        verdicts.append((bool(passed), comment))
 
+    for i, (passed, comment) in enumerate(verdicts):
+        row = i + 2
         if not passed:
             cell = sheet.cell(row=row, column=col_idx)
             issues_writer.record(

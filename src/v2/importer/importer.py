@@ -21,6 +21,7 @@ from workbook.excel_utils import (
     last_data_row, load_workbook_pair, values_sheet, warn_missing_cached_values,
 )
 from utils.logger import get_logger
+from utils.parsing import resolve_csv_delimiter
 
 
 class Importer:
@@ -160,9 +161,13 @@ class Importer:
             raise FileNotFoundError(f"File not found: {file_path}")
 
         if file_type == "csv":
-            raw_delimiter = str(rule.get("CSVDelimiter", ",") or ",").strip()
-            delimiter = raw_delimiter.replace('"', '').replace("'", "").strip() or ","
-            self.logger.debug(f"  CSV delimiter: '{delimiter}'")
+            raw_delimiter = rule.get("CSVDelimiter")
+            delimiter = resolve_csv_delimiter(raw_delimiter)
+            if delimiter is None:
+                # Normally caught by preflight (FS 8.3.1); never fall back
+                # silently to a comma, which would load the file wrongly.
+                raise ValueError(f"unsupported CSVDelimiter '{raw_delimiter}'")
+            self.logger.debug(f"  CSV delimiter: {delimiter!r}")
 
             encoding = str(rule.get("CSVEncoding", "") or "").strip().lower()
             if encoding not in SUPPORTED_CSV_ENCODINGS:

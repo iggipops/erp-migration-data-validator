@@ -5,7 +5,10 @@ from openpyxl.workbook import Workbook
 
 from config.config_loader import AppConfig, SUMMARY_SHEET, ISSUES_SHEET
 from output.issues_writer import IssuesWriter
-from workbook.excel_utils import remove_sheet_if_exists, sheet_exists, get_headers
+from workbook.excel_utils import (
+    remove_sheet_if_exists, sheet_exists, get_headers, find_sheet_name,
+    last_data_row, clean_field, normalize_string,
+)
 from utils.logger import get_logger
 
 
@@ -38,6 +41,8 @@ class SummaryWriter:
         external_files_result: dict,
         external_files_rules: list[dict],
         start_time: datetime,
+        validation_rules: list[dict] | None = None,
+        enrichment_rules: list[dict] | None = None,
     ) -> None:
 
         remove_sheet_if_exists(self.workbook, SUMMARY_SHEET)
@@ -50,6 +55,13 @@ class SummaryWriter:
         row = self._write_kv(sheet, row, "Timestamp",   start_time.strftime("%Y-%m-%d %H:%M:%S"))
         row = self._write_kv(sheet, row, "Input file",  self.config.input_file)
         row = self._write_kv(sheet, row, "Output file", self.config.output_file)
+        row += 1
+
+        # --- Worksheet Statistics (FS 8.11) ---
+        row = self._write_section_title(sheet, row, "Worksheet Statistics")
+        row = self._write_worksheet_table(
+            sheet, row, validation_rules or [], enrichment_rules or []
+        )
         row += 1
 
         # --- External Files Statistics ---
@@ -136,6 +148,49 @@ class SummaryWriter:
             sheet.column_dimensions[chr(64 + i)].width = w
 
         self.logger.info("Summary worksheet written (metadata validation failure)")
+
+    # -----------------------------------------------------------------------
+    # Worksheet Statistics table
+    # -----------------------------------------------------------------------
+
+    def _write_worksheet_table(
+        self, sheet, row: int,
+        validation_rules: list[dict], enrichment_rules: list[dict],
+    ) -> int:
+        """
+        One row per worksheet referenced by an active rule — as SheetName in
+        either rules worksheet, or as ReferenceDataSheet in ValidationRules —
+        including imported external file worksheets, with its data-row count
+        (header excluded). A referenced worksheet missing from the output
+        workbook (e.g. a failed import) is not listed (FS 8.11).
+        """
+        headers = ["SheetName", "DataRows"]
+        row = self._write_table_header(sheet, row, headers)
+
+        names: list[str] = []
+        for rule in list(validation_rules) + list(enrichment_rules):
+            if clean_field(rule.get("Active")).upper() != "YES":
+                continue
+            for field in ("SheetName", "ReferenceDataSheet"):
+                value = clean_field(rule.get(field))
+                if value:
+                    names.append(value)
+
+        seen: set[str] = set()
+        total = 0
+        for name in names:
+            actual = find_sheet_name(self.workbook, name)
+            if actual is None or normalize_string(actual) in seen:
+                continue
+            seen.add(normalize_string(actual))
+            data_rows = max(last_data_row(self.workbook[actual]) - 1, 0)
+            sheet.cell(row=row, column=1, value=actual)
+            sheet.cell(row=row, column=2, value=data_rows)
+            row += 1
+            total += 1
+
+        row = self._write_total_row(sheet, row, f"Worksheets: {total}", col_span=2)
+        return row
 
     # -----------------------------------------------------------------------
     # External Files table
@@ -286,8 +341,8 @@ class SummaryWriter:
         row = self._write_table_header(sheet, row, headers)
 
         issue_counts     = self._count_issues_per_rule()
-        # partial AI rules (FS section 6.8) DO have real issues recorded for
-        # their successful-batch rows — include them alongside executed rules.
+        # partial AI rules (FS section 6.8) DO have real issues recorded (failed
+        # and not-checked rows) — include them alongside executed rules.
         executed_stats   = [s for s in stats if s.get("status") in ("executed", "partial")]
 
         total_issues   = 0

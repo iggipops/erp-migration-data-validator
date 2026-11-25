@@ -41,18 +41,6 @@ numeric_validation:
 #    - "1900-01-01"
 #  treat_null_dates_as: "empty"
 
-# --- AI (optional) ---
-ai_enabled: false
-ai_model: put ai model here
-ai_api_key: put api key here
-ai_provider: anthropic
-ai_connection_test_prompt: "Respond with the single word OK."
-
-ai_provider_settings:
-  anthropic:
-    ai_endpoint: https://api.anthropic.com/v1/messages
-    ai_api_version: "2023-06-01"
-
 # --- Custom Functions (optional) ---
 custom_functions:
   dimpolicyvalidation:
@@ -92,4 +80,3 @@ custom_functions:
     reference_sheet: CategoriesMaster
     reference_key_column: Item Category
     reference_text_column: Item Category
-    batch_size: 20
