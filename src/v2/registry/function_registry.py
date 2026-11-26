@@ -53,7 +53,7 @@ class FunctionRegistry:
         ):
             self.register(func.__name__, func, source="built-in", required_params=rp)
 
-        self.logger.info(
+        self.logger.debug(
             f"Built-in functions registered: "
             f"{[f.__name__ for f in (concatenate, counter, counter4group)]}"
         )
@@ -85,7 +85,7 @@ class FunctionRegistry:
                     exc_info=True
                 )
 
-        self.logger.info(
+        self.logger.debug(
             f"Custom functions loaded: {result['loaded']}  "
             f"failed: {result['failed']}"
         )

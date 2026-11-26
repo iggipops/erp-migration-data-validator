@@ -280,7 +280,7 @@ class ConfigLoader:
             color_map=color_map,
         )
 
-        logger.info("Configuration loaded successfully")
+        logger.debug("Configuration loaded successfully")
         logger.debug(f"  input_file:                 {config.input_file}")
         logger.debug(f"  output_file:                {config.output_file}")
         logger.debug(f"  log_file:                   {config.log_file}")

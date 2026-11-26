@@ -21,6 +21,8 @@ This tool sits at one specific point in a migration project: the last validation
 
 The tool runs entirely on your own machine or infrastructure. No data is uploaded anywhere as part of core validation — input files, configuration, and results all stay local. This is intentional: it's built for engagements (particularly in European industrial environments) where client data cannot leave client infrastructure. The one exception is AI validation: an active AI rule sends only the columns it needs, through the AI Validation Gateway, to the AI service the gateway is set up for. Without active AI rules (switch a rule off with Active = No), everything stays fully local.
 
+**Custom functions run as code.** Every `.py` file in the custom functions directory (`custom_functions_directory` in `config.yaml`) is loaded and run with the same rights as the tool itself. This is how custom functions work, not a bug: anyone who can add a file to that folder can make the tool do anything you can do. Protect the folder like the tool's own code, and put only files you trust there (Functional Specification, section 7.2.1).
+
 ## AI validation
 
 AI validation rules (ValidationType `AI`) do not call an AI service directly. They go through a separate Python package, the **AI Validation Gateway**, installed in the same Python environment. The author's gateway is not public.

@@ -58,7 +58,7 @@ class ValidationTypeRegistry:
             check_metadata_fn = getattr(module, "check_metadata", None)
             self.register(type_name, validate_fn, check_metadata_fn)
 
-        self.logger.info(
+        self.logger.debug(
             f"Validation type registry ready — {len(self._validate_fns)} type(s): "
             f"{sorted(self._validate_fns.keys())}"
         )

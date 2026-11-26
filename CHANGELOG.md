@@ -16,6 +16,20 @@ it.
 
 ## [Unreleased]
 
+## [v2_15_r1_1] - 2026-11-26
+
+Code-only change against FS v2_15_r1.
+
+### Changed
+
+- Console: each start-up message now appears once. "Configuration loaded
+  successfully", "Built-in functions registered", "Custom functions
+  loaded" and the long "Validation type registry ready" line are now
+  written to the log file only (DEBUG); the console keeps the indented
+  summary lines of Steps 1 and 4.
+- README: note that every file in the custom functions directory runs as
+  code with the tool's own rights (FS 7.2.1).
+
 ## [v2_15_r1_0] - 2026-11-25
 
 No code change. The version follows FS v2_15_r1 (editorial).
