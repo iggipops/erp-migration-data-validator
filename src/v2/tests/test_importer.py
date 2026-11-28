@@ -265,3 +265,61 @@ def test_unsupported_delimiter_fails_import_not_silent_comma(make_workbook, fake
     result = Importer(wb, fake_config).import_external_files(rules, [])
     assert result["loaded"] == []
     assert "Items" not in wb.sheetnames
+
+
+# --- csv field count vs header (FS 8.5.1, 8.5.4; audit finding 1) ---
+
+def test_trailing_delimiter_on_every_data_line_keeps_columns_aligned(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text("Id;Name;Qty\nA1;Bolt;5;\nA2;Nut;7;\n")
+    rule = csv_rule(f)
+    rule["CSVDelimiter"] = ";"
+    wb = make_workbook()
+    result = Importer(wb, fake_config).import_external_files([rule], [])
+    assert result["loaded"] == ["Items"]
+    ws = wb["Items"]
+    assert [c.value for c in ws[1]] == ["Id", "Name", "Qty"]
+    assert [c.value for c in ws[2]] == ["A1", "Bolt", "5"]
+    assert [c.value for c in ws[3]] == ["A2", "Nut", "7"]
+    assert ws.max_column == 3
+
+
+def test_row_with_extra_nonempty_field_fails_import_naming_line(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text("Id,Name,Qty\nA1,Bolt,5\nA2,Nut,7,X\n")
+    wb = make_workbook()
+    result = Importer(wb, fake_config).import_external_files([csv_rule(f)], [])
+    assert result["loaded"] == []
+    assert result["failed_sheets"] == {"Items"}
+    assert "line 3" in result["failed"][0]
+    assert "Items" not in wb.sheetnames
+
+
+def test_short_row_fails_import_naming_line(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text("Id,Name,Qty\nA1,Bolt\nA2,Nut,7\n")
+    wb = make_workbook()
+    result = Importer(wb, fake_config).import_external_files([csv_rule(f)], [])
+    assert result["loaded"] == []
+    assert result["failed_sheets"] == {"Items"}
+    assert "line 2" in result["failed"][0]
+
+
+def test_two_extra_empty_fields_fail_import(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text("Id,Name\nA1,Bolt,,\n")
+    wb = make_workbook()
+    result = Importer(wb, fake_config).import_external_files([csv_rule(f)], [])
+    assert result["failed_sheets"] == {"Items"}
+    assert "line 2" in result["failed"][0]
+
+
+def test_quoted_delimiter_and_blank_line_are_not_field_count_errors(make_workbook, fake_config, tmp_path):
+    f = tmp_path / "items.csv"
+    f.write_text('Id,Name\nA1,"Bolt, M6"\n\nA2,Nut\n')
+    wb = make_workbook()
+    result = Importer(wb, fake_config).import_external_files([csv_rule(f)], [])
+    assert result["loaded"] == ["Items"]
+    ws = wb["Items"]
+    assert ws.cell(row=2, column=2).value == "Bolt, M6"
+    assert ws.cell(row=3, column=1).value == "A2"

@@ -156,6 +156,11 @@ class ConfigLoader:
                 f"in .xlsx format (MS Excel 2010 - 365 Spreadsheet): {input_file}"
             )
 
+        # FS 8.1: the output file must not be the input file (the old output
+        # file is renamed to .previous at start-up, and the copy would fail).
+        if Path(output_file).resolve() == input_path.resolve():
+            errors.append(f"output_file must not be the input file: {output_file}")
+
         # Validate custom functions directory exists
         if not Path(custom_functions_directory).exists():
             errors.append(
@@ -233,23 +238,30 @@ class ConfigLoader:
         # --- Numeric Validation (optional) ---
         numeric_validation: dict[str, Any] = raw.get("numeric_validation", {}) or {}
         if numeric_validation:
-            min_v = numeric_validation.get("min_value")
-            max_v = numeric_validation.get("max_value")
-            if min_v is not None and max_v is not None:
+            # Stored as numbers, so quoted YAML numbers ("0") work at
+            # validation time (FS 6.10.1; audit finding 5).
+            for key in ("min_value", "max_value"):
+                value = numeric_validation.get(key)
+                if value is None:
+                    continue
                 try:
-                    min_v_num = float(min_v)
-                    max_v_num = float(max_v)
+                    if isinstance(value, bool):
+                        raise ValueError
+                    number = float(value)
                 except (TypeError, ValueError):
                     errors.append(
-                        f"numeric_validation: min_value ({min_v!r}) and max_value "
-                        f"({max_v!r}) must both be numeric"
+                        f"numeric_validation: {key} ({value!r}) must be a number"
                     )
-                else:
-                    if min_v_num > max_v_num:
-                        errors.append(
-                            f"numeric_validation: min_value ({min_v}) is greater than "
-                            f"max_value ({max_v})"
-                        )
+                    continue
+                numeric_validation[key] = int(number) if number.is_integer() else number
+            min_v = numeric_validation.get("min_value")
+            max_v = numeric_validation.get("max_value")
+            if isinstance(min_v, (int, float)) and isinstance(max_v, (int, float)) \
+                    and min_v > max_v:
+                errors.append(
+                    f"numeric_validation: min_value ({min_v}) is greater than "
+                    f"max_value ({max_v})"
+                )
             dec_sep   = numeric_validation.get("decimal_separator", ".")
             thou_sep  = numeric_validation.get("thousands_separator")
             if thou_sep and dec_sep and str(thou_sep) == str(dec_sep):

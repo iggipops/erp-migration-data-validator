@@ -8,6 +8,8 @@ from workbook.excel_utils import (
     set_cell_value, last_data_column,
 )
 from utils.logger import get_logger
+from utils.parsing import sequence_sort_key
+from utils.ai_gateway import _plain
 from utils.function_context import build_context
 
 
@@ -35,7 +37,7 @@ class EnrichmentEngine:
             r for r in rules
             if str(r.get("Active", "")).strip().upper() == "YES"
         ]
-        active_rules.sort(key=lambda r: int(r["SequenceNum"]))
+        active_rules.sort(key=sequence_sort_key)
 
         stats = []
 
@@ -112,10 +114,12 @@ class EnrichmentEngine:
         if col_idx is None:
             # New column — append after last used column
             col_idx = last_data_column(sheet) + 1
-            set_cell_value(sheet, 1, col_idx, target_column)
+            set_cell_value(sheet, 1, col_idx, target_column, literal_text=True)
 
+        # FS 8.7.2: plain values (NaN/NaT -> empty cell, numpy -> Python),
+        # and text starting with = + - @ is written as text, never a formula.
         for i, value in enumerate(result):
-            set_cell_value(sheet, i + 2, col_idx, value)
+            set_cell_value(sheet, i + 2, col_idx, _plain(value), literal_text=True)
 
         # Apply Color (if defined) to header and all data cells in the column
         color_value = str(rule.get("Color", "") or "").strip()

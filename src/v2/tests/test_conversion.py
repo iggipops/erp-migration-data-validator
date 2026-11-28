@@ -81,3 +81,8 @@ def test_convert_integer_nonzero_fractional_rejected():
 
 def test_convert_integer_none_returns_none():
     assert convert_integer(None) is None
+
+
+def test_convert_integer_returns_int_type():
+    # FS 5.4.1: integer conversion produces a whole number, not 123.0
+    assert type(convert_integer("123.000")) is int

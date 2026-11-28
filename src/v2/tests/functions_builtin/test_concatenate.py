@@ -91,3 +91,11 @@ def test_unknown_column_raises():
     }
     with pytest.raises(ValueError):
         concatenate(ctx)
+
+
+def test_whole_float_written_without_decimal_part():
+    ctx = {
+        "named_columns": {"A": [1001.0, 2.5, 7], "B": ["x", "y", "z"]},
+        "technical_config": {"columns": ["A", "B"], "separator": "_"},
+    }
+    assert concatenate(ctx) == ["1001_x", "2.5_y", "7_z"]

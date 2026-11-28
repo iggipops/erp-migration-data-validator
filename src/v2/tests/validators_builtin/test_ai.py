@@ -203,3 +203,24 @@ def test_ai_check_is_only_in_ai_context(make_workbook, sheet_factory, fake_confi
     fn_registry.register("fake_ai_fn", fn, source="test")
     ai.validate(ws, 1, "ItemId", base_rule(), ai_ctx(wb, fake_config, iw, fn_registry, FakeGateway()))
     assert seen["has"] is True
+
+
+# --- Strict result values (FS 7.2.2; audit finding 8) ---
+
+@pytest.mark.parametrize("bad", ["False", 0, (False, "msg", "extra"), (None, "r", "x")])
+def test_bad_result_value_fails_ai_rule(bad, make_workbook, sheet_factory, fake_config,
+                                        issues_writer_factory, fn_registry):
+    wb, ws, iw = setup(make_workbook, sheet_factory, fake_config, issues_writer_factory, n=2)
+    fn_registry.register("fake_ai_fn", lambda ctx: [True, bad], source="test")
+    with pytest.raises(ValueError, match="row 3"):
+        ai.validate(ws, 1, "ItemId", base_rule(), ai_ctx(wb, fake_config, iw, fn_registry, FakeGateway()))
+    assert iw.issue_counter == 0
+
+
+def test_numpy_bool_is_accepted_by_ai(make_workbook, sheet_factory, fake_config,
+                                      issues_writer_factory, fn_registry):
+    import numpy as np
+    wb, ws, iw = setup(make_workbook, sheet_factory, fake_config, issues_writer_factory, n=2)
+    fn_registry.register("fake_ai_fn", lambda ctx: [np.bool_(True), (np.bool_(False), "c")], source="test")
+    ai.validate(ws, 1, "ItemId", base_rule(), ai_ctx(wb, fake_config, iw, fn_registry, FakeGateway()))
+    assert iw.issue_counter == 1

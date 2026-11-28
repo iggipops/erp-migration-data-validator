@@ -1,4 +1,4 @@
-from workbook.excel_utils import is_empty, normalize_string, get_headers, get_sheet, find_column_index, cell_value, last_data_row
+from workbook.excel_utils import is_empty, normalize_value, get_headers, get_sheet, find_column_index, cell_value, last_data_row
 
 
 def validate(sheet, col_idx, col_name, rule, context):
@@ -17,7 +17,7 @@ def validate(sheet, col_idx, col_name, rule, context):
     ref_col_idx = find_column_index(ref_headers, ref_column_name)
 
     reference_values = {
-        normalize_string(cell_value(ref_sheet.cell(row=r, column=ref_col_idx)))
+        normalize_value(cell_value(ref_sheet.cell(row=r, column=ref_col_idx)))
         for r in range(2, last_data_row(ref_sheet) + 1)
         if not is_empty(cell_value(ref_sheet.cell(row=r, column=ref_col_idx)))
     }
@@ -26,7 +26,7 @@ def validate(sheet, col_idx, col_name, rule, context):
         cell = sheet.cell(row=row, column=col_idx)
         if is_empty(cell_value(cell)):
             continue
-        if normalize_string(cell_value(cell)) not in reference_values:
+        if normalize_value(cell_value(cell)) not in reference_values:
             issues_writer.record(
                 cell=cell, rule=rule,
                 sheet_name=sheet.title, column_name=col_name,

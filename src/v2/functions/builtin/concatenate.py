@@ -1,4 +1,5 @@
 from utils.parsing import parse_bool
+from workbook.excel_utils import whole_float_to_int
 
 REQUIRED_PARAMS = ["columns"]
 
@@ -45,7 +46,7 @@ def concatenate(context: dict) -> list:
             if value is None or (isinstance(value, float) and math.isnan(value)):
                 text = ""
             else:
-                text = str(value)
+                text = str(whole_float_to_int(value))  # 1001.0 -> "1001" (FS 7.1.1)
             if trim:
                 text = text.strip()
             parts.append(text)

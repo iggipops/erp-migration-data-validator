@@ -53,7 +53,7 @@ def counter4group(context: dict) -> list:
     working["_position"] = [i for i, empty in enumerate(has_empty_key) if not empty]
 
     if sort_columns:
-        # Empty sort values (FS 6.1: also blank text and "nan") sort last
+        # Empty sort values (FS 6.1: also blank text) sort last
         working = working.sort_values(
             by=grouping_columns + sort_columns,
             kind="stable",

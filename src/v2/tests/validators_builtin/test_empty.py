@@ -22,3 +22,11 @@ def test_no_issues_when_all_filled(make_workbook, sheet_factory, fake_config, is
     wb = make_workbook()
     iw = run(wb, sheet_factory, fake_config, issues_writer_factory, [["A1"], ["A2"]])
     assert iw.issue_counter == 0
+
+
+def test_nan_text_is_not_flagged_as_empty(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    # Audit finding 4 / FS 6.1: "Nan" (a given name), "NAN" (a code) are data
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
+             [["Nan"], ["NAN"], ["nan"], [None]])
+    assert iw.issue_counter == 1

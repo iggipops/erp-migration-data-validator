@@ -57,3 +57,15 @@ def resolve_csv_delimiter(value: Any) -> str | None:
     if text in CSV_DELIMITER_SYMBOLS:
         return text
     return CSV_DELIMITER_WORDS.get(text.lower())
+
+
+def sequence_sort_key(rule: dict) -> tuple:
+    """
+    Sort key for rules by SequenceNum that never raises. A missing or
+    non-numeric SequenceNum sorts last; metadata validation reports the
+    real problem where it applies (FS 8.6.1).
+    """
+    try:
+        return (0, float(rule.get("SequenceNum")))
+    except (TypeError, ValueError):
+        return (1, 0.0)

@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 from output.issues_writer import IssuesWriter
 from output.summary_writer import SummaryWriter
 
@@ -42,8 +43,8 @@ def test_summary_contains_run_info(make_workbook, fake_config):
               start_time=datetime(2026, 1, 1, 10, 0, 0))
     ws = wb["Summary"]
     values = [c.value for row in ws.iter_rows() for c in row if c.value is not None]
-    assert fake_config.input_file in values
-    assert fake_config.output_file in values
+    assert "input.xlsx" in values
+    assert "output.xlsx" in values
 
 
 def test_summary_counts_issues_by_rule(make_workbook, fake_config):
@@ -229,3 +230,21 @@ def test_worksheet_statistics_empty_when_no_rules_given(make_workbook, fake_conf
     rows = _summary_rows(wb)
     start = next(i for i, r in enumerate(rows) if r[0] == "Worksheet Statistics")
     assert rows[start + 2][0] == "Worksheets: 0"
+
+
+def test_run_information_shows_file_names_only_no_local_paths(make_workbook, fake_config):
+    # Audit finding 30 / FS 8.10: no folder path in the client file
+    folder = str(Path(fake_config.input_file).parent)
+    for write in ("write", "write_metadata_errors", "write_run_failed"):
+        wb = make_workbook()
+        sw = SummaryWriter(wb, fake_config, IssuesWriter(wb, fake_config))
+        start = datetime(2026, 1, 1, 10, 0, 0)
+        if write == "write":
+            sw.write([], [], {"loaded": [], "failed": [], "conversion_warnings": {}}, [], start_time=start)
+        elif write == "write_metadata_errors":
+            sw.write_metadata_errors(["e"], start_time=start)
+        else:
+            sw.write_run_failed("RUN FAILED at Step 8: x", start)
+        values = [str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None]
+        assert "input.xlsx" in values and "output.xlsx" in values, write
+        assert not any(folder in v for v in values), write

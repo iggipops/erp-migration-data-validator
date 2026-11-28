@@ -1,5 +1,5 @@
 from collections import Counter
-from workbook.excel_utils import is_empty, normalize_string, get_headers, find_column_index, cell_value, last_data_row
+from workbook.excel_utils import is_empty, normalize_value, get_headers, find_column_index, cell_value, last_data_row
 
 
 def validate(sheet, col_idx, col_name, rule, context):
@@ -25,7 +25,7 @@ def validate(sheet, col_idx, col_name, rule, context):
         if is_empty(v1):
             continue
         v2 = cell_value(sheet.cell(row=row, column=ref_col_idx))
-        pairs[row] = (normalize_string(v1), normalize_string(v2))
+        pairs[row] = (normalize_value(v1), normalize_value(v2))
 
     duplicates = {pair for pair, count in Counter(pairs.values()).items() if count > 1}
 

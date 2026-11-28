@@ -77,6 +77,21 @@ With no `--config` flag, the tool looks for `config.yaml` next to the script its
 
 The tool copies your input workbook to the configured output path, applies enrichments and validations in sequence, and writes the results back into that output file — the original input is never modified.
 
+If the output file already exists, it is first renamed to `<name>.previous.xlsx` (an older `.previous` file is replaced), so a run that stops early never leaves an old result under the output name.
+
+## Known limitations
+
+- FunctionArguments: a comma or a semicolon cannot be used as a CONCATENATE separator, and unknown parameter names are ignored.
+- Duplicate column headers in a sheet are not detected — keep headers unique.
+- COUNTER4GROUP: column names and group values are case-sensitive.
+- If a sheet that a CUSTOM function reads only through its configuration fails to import, the run stops at metadata validation.
+- External sheet names are not checked against Excel's limits (31 characters, no `/ \ ? * [ ] :`, not Issues, Summary or a metadata sheet name).
+- Duplicate keys in the reference sheets used by `dimpolicyvalidation` and `ai_itemcategoryfit` are not reported.
+- The Summary shows that a rule failed or was skipped; the reason is in the log file.
+- One parameter block per custom function, and one numeric range for all NUMERIC/INTEGER rules, per run.
+- Relative paths are resolved from the folder you run the tool from.
+- The output file is a copy of the input, so it keeps your metadata sheets, and FilePath values in ExternalFiles (also shown in the Summary) appear as entered. Use relative paths if the output is shared with people who organize and use their files in a different way.
+
 ## Documentation
 
 The full behavior of the tool — every validation type, configuration field, and processing rule — is documented in the Functional Specification:

@@ -67,3 +67,43 @@ def test_reference_sheet_and_column_matched_case_insensitively(
     }
     reference.validate(ws2, 1, "ItemId", rule, {"issues_writer": iw2, "workbook": wb2})
     assert iw2.issue_counter == 0
+
+
+def test_int_whole_float_and_text_match(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    # Audit finding 3 / FS 9: 1001, 1001.0 and "1001" are the same value
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
+             [[1001], [1002.0], ["1003"], [1004.5]], [[1001.0], ["1002"], [1003], [1004]])
+    assert iw.issue_counter == 1   # only 1004.5
+
+
+def test_import_spec_integer_column_as_reference_data(make_workbook, sheet_factory, fake_config,
+                                                       issues_writer_factory, tmp_path):
+    from importer.importer import Importer
+    f = tmp_path / "items.csv"
+    f.write_text("ItemId\n1001\n1002.0\n")
+    wb = make_workbook()
+    Importer(wb, fake_config).import_external_files(
+        [{"SequenceNum": 1, "SheetName": "ItemMaster", "FilePath": str(f), "Format": "csv",
+          "Active": "Yes", "CSVDelimiter": ",", "CSVEncoding": "utf-8", "OriginalSheetName": ""}],
+        [{"ExternalFileSheetName": "ItemMaster", "ColumnName": "ItemId", "TargetType": "integer",
+          "Active": "Yes", "DecimalSeparator": "", "ThousandsSeparator": ""}])
+    assert type(wb["ItemMaster"].cell(row=2, column=1).value) is int
+    sheet_factory(wb, "Stock", [["ItemId"], [1001], [1002]])
+    iw = issues_writer_factory(wb, fake_config)
+    rule = {"RuleCode": "R1", "RuleName": "Ref check", "Severity": "ERROR", "Color": "RED",
+            "ReferenceDataSheet": "ItemMaster", "ReferenceDataColumn": "ItemId"}
+    reference.validate(wb["Stock"], 1, "ItemId", rule, {"issues_writer": iw, "workbook": wb})
+    assert iw.issue_counter == 0
+
+
+def test_nan_text_is_checked_like_any_value(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    # Audit finding 4: "Nan"/"NAN" are values, so REFERENCE checks them
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
+             [["Nan"], ["NAN"], ["A1"]], [["A1"], ["nan"]])
+    assert iw.issue_counter == 0
+    wb2 = make_workbook()
+    iw2 = run(wb2, sheet_factory, fake_config, issues_writer_factory,
+              [["Nan"], ["NAN"]], [["A1"]])
+    assert iw2.issue_counter == 2

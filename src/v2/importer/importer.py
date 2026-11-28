@@ -9,6 +9,8 @@ This module is dedicated to external file import — kept separate from
 WorkbookManager (which handles copy/open/save of the main workbook) per the
 architectural split agreed for V2.3.r2+.
 """
+import csv
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -22,6 +24,30 @@ from workbook.excel_utils import (
 )
 from utils.logger import get_logger
 from utils.parsing import resolve_csv_delimiter
+
+
+def _check_csv_field_counts(file_path: str, delimiter: str, encoding: str) -> None:
+    """
+    FS 8.5.1: every data line must have as many fields as the header. A line
+    with exactly one extra, empty field at the end (trailing delimiter) is
+    accepted. Anything else raises ValueError naming the line (header = 1).
+    Blank lines are ignored, as pandas skips them too.
+    """
+    with open(file_path, newline="", encoding=encoding) as fh:
+        reader = csv.reader(fh, delimiter=delimiter)
+        header = next(reader, None)
+        if header is None:
+            return
+        expected = len(header)
+        for fields in reader:
+            if not fields or len(fields) == expected:
+                continue
+            if len(fields) == expected + 1 and fields[-1] == "":
+                continue
+            raise ValueError(
+                f"line {reader.line_num} has {len(fields)} fields, "
+                f"the header has {expected}"
+            )
 
 
 class Importer:
@@ -180,11 +206,21 @@ class Importer:
             # Text is preserved as-is (FS 8.6.1): with keep_default_na=False and
             # na_values=[""], literal NULL / NA / N/A / None survive as text and
             # only a truly empty cell reads as missing.
+            # index_col=False: a trailing delimiter must not turn the first
+            # column into the index (FS 8.5.1). pandas silently drops or pads
+            # fields that don't match the header, so the field count of each
+            # line is checked first.
             try:
-                df = pd.read_csv(
-                    file_path, sep=delimiter, dtype=str, engine="python",
-                    encoding=encoding, keep_default_na=False, na_values=[""],
-                )
+                _check_csv_field_counts(file_path, delimiter, encoding)
+                with warnings.catch_warnings():
+                    # "header and data length differ" for trailing-delimiter
+                    # lines: already checked above, the empty field is dropped.
+                    warnings.simplefilter("ignore", pd.errors.ParserWarning)
+                    df = pd.read_csv(
+                        file_path, sep=delimiter, dtype=str, engine="python",
+                        encoding=encoding, keep_default_na=False, na_values=[""],
+                        index_col=False,
+                    )
             except UnicodeDecodeError as exc:
                 raise ValueError(
                     f"cannot decode '{file_path}' using the declared CSVEncoding "

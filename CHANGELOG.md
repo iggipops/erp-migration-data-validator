@@ -16,6 +16,46 @@ it.
 
 ## [Unreleased]
 
+## [v2_16_r0_0] - 2026-11-28
+
+Implements FS v2_16_r0. Fixes from the independent review of v2_15_r1_1:
+results that could be silently wrong on real data.
+
+### Fixed
+
+- csv import: a file whose data lines end with the delimiter (`A1;Bolt;5;`)
+  no longer loses its first column and shifts every value under the wrong
+  header. Any other line with more or fewer fields than the header is now an
+  import failure that names the line.
+- A crash after the copy step no longer leaves a file that looks like a
+  result: the log has the full traceback, the Summary says
+  `RUN FAILED at Step N: <error>`, and the exit code is 1. Old Issues and
+  Summary sheets copied from the input are removed right after the copy.
+  An existing output file is renamed to `<name>.previous.xlsx` at start-up,
+  so a run that stops early never leaves yesterday's result under today's
+  name. The output file may no longer be the input file.
+- Numbers match across types: `1001`, `1001.0` and the text `"1001"` are the
+  same value in REFERENCE, DUPLICATE and DUPLICATE2. ImportSpec `integer`
+  now produces a whole number; CONCATENATE writes `1001`, not `1001.0`.
+- The text "nan" (any case, e.g. the name "Nan" or the code "NAN") is data:
+  EMPTY no longer flags it, and the other rules check it.
+- A rule that fails half-way leaves no Issues rows and no highlighted cells,
+  so the console total and every Summary total agree. `min_value` /
+  `max_value` in quotes (`"0"`) now work instead of failing every
+  NUMERIC/INTEGER rule. "Issues by Sheet / Column" now counts a rule whose
+  sheet or column name is written in another case.
+- CUSTOM and AI functions: a result other than `True`, `False` or a
+  2-item pair (for example the text `"False"`, a number, a 3-item tuple)
+  now fails the rule and names the row, instead of counting as "passed".
+- Generated columns: a value starting with `= + - @` is written as text,
+  never as a live formula; a missing number (NaN) is an empty cell.
+- DATE: a date with a time on the `max_date` day is no longer flagged.
+- Summary Run information shows file names only, no local folder paths.
+
+### Changed
+
+- README: new "Known limitations" section.
+
 ## [v2_15_r1_1] - 2026-11-26
 
 Code-only change against FS v2_15_r1.

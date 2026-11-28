@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.workbook import Workbook
@@ -53,8 +54,8 @@ class SummaryWriter:
         # --- Run Information ---
         row = self._write_section_title(sheet, row, "Run Information")
         row = self._write_kv(sheet, row, "Timestamp",   start_time.strftime("%Y-%m-%d %H:%M:%S"))
-        row = self._write_kv(sheet, row, "Input file",  self.config.input_file)
-        row = self._write_kv(sheet, row, "Output file", self.config.output_file)
+        row = self._write_kv(sheet, row, "Input file",  Path(self.config.input_file).name)
+        row = self._write_kv(sheet, row, "Output file", Path(self.config.output_file).name)
         row += 1
 
         # --- Worksheet Statistics (FS 8.11) ---
@@ -121,8 +122,8 @@ class SummaryWriter:
 
         row = self._write_section_title(sheet, row, "Run Information")
         row = self._write_kv(sheet, row, "Timestamp",   start_time.strftime("%Y-%m-%d %H:%M:%S"))
-        row = self._write_kv(sheet, row, "Input file",  self.config.input_file)
-        row = self._write_kv(sheet, row, "Output file", self.config.output_file)
+        row = self._write_kv(sheet, row, "Input file",  Path(self.config.input_file).name)
+        row = self._write_kv(sheet, row, "Output file", Path(self.config.output_file).name)
         row = self._write_kv(sheet, row, "Result",      "TERMINATED — metadata validation failed")
         row += 1
 
@@ -148,6 +149,27 @@ class SummaryWriter:
             sheet.column_dimensions[chr(64 + i)].width = w
 
         self.logger.info("Summary worksheet written (metadata validation failure)")
+
+    def write_run_failed(self, message: str, start_time: datetime) -> None:
+        """
+        FS 8.12: an unexpected error in Steps 4-11. The Summary says only
+        that the run failed and where, so the file never looks like a result.
+        """
+        remove_sheet_if_exists(self.workbook, SUMMARY_SHEET)
+        sheet = self.workbook.create_sheet(SUMMARY_SHEET, 0)
+
+        row = 1
+        row = self._write_section_title(sheet, row, "Run Information")
+        row = self._write_kv(sheet, row, "Timestamp",   start_time.strftime("%Y-%m-%d %H:%M:%S"))
+        row = self._write_kv(sheet, row, "Input file",  Path(self.config.input_file).name)
+        row = self._write_kv(sheet, row, "Output file", Path(self.config.output_file).name)
+        row = self._write_kv(sheet, row, "Result",      message)
+
+        widths = [12, 35, 35, 20, 20, 12, 12, 12]
+        for i, w in enumerate(widths, start=1):
+            sheet.column_dimensions[chr(64 + i)].width = w
+
+        self.logger.info("Summary worksheet written (run failed)")
 
     # -----------------------------------------------------------------------
     # Worksheet Statistics table
@@ -392,24 +414,26 @@ class SummaryWriter:
         headers = ["SheetName", "ColumnName", "Number of Errors", "Number of Warnings"]
         row = self._write_table_header(sheet, row, headers)
 
-        # Build sheet/column -> counts from Issues sheet
-        sheet_col_counts = self._count_issues_per_sheet_column()
+        # Build sheet/column -> counts from Issues sheet. Keys are compared
+        # case-insensitively (FS 8.10, 9): a rule may write items/itemid.
+        sheet_col_counts, real_names = self._count_issues_per_sheet_column()
         executed_stats   = [s for s in stats if s.get("status") in ("executed", "partial")]
 
         # Collect unique sheet/column pairs in execution order
         seen   = set()
         pairs  = []
         for stat in executed_stats:
-            key = (stat.get("SheetName", ""), stat.get("ColumnName", ""))
+            key = (normalize_string(stat.get("SheetName", "")),
+                   normalize_string(stat.get("ColumnName", "")))
             if key not in seen:
                 seen.add(key)
-                pairs.append(key)
+                pairs.append((key, real_names.get(
+                    key, (stat.get("SheetName", ""), stat.get("ColumnName", "")))))
 
         total_errors   = 0
         total_warnings = 0
 
-        for sheet_name, col_name in pairs:
-            key      = (sheet_name, col_name)
+        for key, (sheet_name, col_name) in pairs:
             counts   = sheet_col_counts.get(key, {"ERROR": 0, "WARNING": 0})
             errors   = counts.get("ERROR", 0)
             warnings = counts.get("WARNING", 0)
@@ -492,10 +516,13 @@ class SummaryWriter:
 
         return counts
 
-    def _count_issues_per_sheet_column(self) -> dict[tuple, dict[str, int]]:
+    def _count_issues_per_sheet_column(self) -> tuple[dict, dict]:
+        """Counts per (sheet, column), keyed case-insensitively, and the
+        names as the Issues sheet spells them."""
         counts: dict[tuple, dict[str, int]] = {}
+        real_names: dict[tuple, tuple[str, str]] = {}
         if not sheet_exists(self.workbook, ISSUES_SHEET):
-            return counts
+            return counts, real_names
 
         ws      = self.workbook[ISSUES_SHEET]
         headers = get_headers(ws)
@@ -504,18 +531,19 @@ class SummaryWriter:
         sev_idx = headers.get("Severity")
 
         if not sn_idx or not cn_idx or not sev_idx:
-            return counts
+            return counts, real_names
 
         for row in range(2, ws.max_row + 1):
             sn  = str(ws.cell(row=row, column=sn_idx).value or "")
             cn  = str(ws.cell(row=row, column=cn_idx).value or "")
             sev = str(ws.cell(row=row, column=sev_idx).value or "").upper()
-            key = (sn, cn)
+            key = (normalize_string(sn), normalize_string(cn))
             if not sn:
                 continue
             if key not in counts:
                 counts[key] = {"ERROR": 0, "WARNING": 0}
+                real_names[key] = (sn, cn)
             if sev in ("ERROR", "WARNING"):
                 counts[key][sev] += 1
 
-        return counts
+        return counts, real_names

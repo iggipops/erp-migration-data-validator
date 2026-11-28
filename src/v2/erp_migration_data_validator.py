@@ -80,11 +80,24 @@ def main() -> int:
     logger = get_logger()
     logger.info("  Configuration loaded successfully")
 
+    # FS 8.1: rename an existing output file to .previous, so a run that
+    # stops before the copy never leaves the old result under this name.
+    from workbook.workbook_manager import WorkbookManager, retire_previous_output
+    try:
+        previous = retire_previous_output(config.output_file)
+    except OSError as exc:
+        logger.error(
+            f"Cannot rename the existing output file '{config.output_file}' "
+            f"(is it open in Excel?): {exc}"
+        )
+        return 1
+    if previous is not None:
+        logger.info(f"  Existing output file renamed to '{previous}'")
+
     # -----------------------------------------------------------------------
     # 2  ExternalFiles and ImportSpec metadata — structural checks (FS 8.2),
     #    before touching the filesystem (no copy, no import yet)
     # -----------------------------------------------------------------------
-    from workbook.workbook_manager import WorkbookManager
     from metadata.metadata_reader  import MetadataReader
 
     logger.info("Step 2 — Validating ExternalFiles and ImportSpec metadata (structural)")
@@ -128,8 +141,51 @@ def main() -> int:
         return 1
 
     # -----------------------------------------------------------------------
+    # 4-11  Any unexpected error from here on (FS 8.12): log the traceback,
+    #       write a "RUN FAILED" Summary, save, exit code 1.
+    # -----------------------------------------------------------------------
+    progress = {"step": 4}
+    try:
+        return _run_steps_4_to_11(
+            config, wb_manager, workbook, external_files, import_spec,
+            start_time, logger, progress,
+        )
+    except Exception as exc:
+        return _report_run_failure(
+            progress["step"], exc, workbook, wb_manager, config, start_time, logger
+        )
+
+
+def _report_run_failure(step, exc, workbook, wb_manager, config, start_time, logger) -> int:
+    """FS 8.12: unexpected error in Steps 4-11."""
+    error_text = f"{type(exc).__name__}: {exc}"
+    if len(error_text) > 300:
+        error_text = error_text[:297] + "..."
+    message = f"RUN FAILED at Step {step}: {error_text}"
+    logger.error(message, exc_info=exc)
+    try:
+        from output.summary_writer import SummaryWriter
+        SummaryWriter(workbook, config, None).write_run_failed(message, start_time)
+        wb_manager.save()
+    except Exception as save_exc:
+        logger.error(
+            f"Could not save the output file after the failure: {save_exc}",
+            exc_info=save_exc,
+        )
+    return 1
+
+
+def _run_steps_4_to_11(
+    config, wb_manager, workbook, external_files, import_spec,
+    start_time, logger, progress,
+) -> int:
+    """Steps 4-11 of main(). progress["step"] is the step running now."""
+    from metadata.metadata_reader import MetadataReader
+
+    # -----------------------------------------------------------------------
     # 4  Build function registry and validation type registry (FS 8.4)
     # -----------------------------------------------------------------------
+    progress["step"] = 4
     logger.info("Step 4 — Building function registry and validation type registry")
 
     from registry.function_registry import FunctionRegistry
@@ -156,6 +212,7 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 5  Import external files as worksheets (FS 8.5, Import Module)
     # -----------------------------------------------------------------------
+    progress["step"] = 5
     logger.info("Step 5 — Importing external files")
     from importer.importer import Importer
     ef_result = {"loaded": [], "failed": [], "failed_sheets": set(), "conversion_warnings": {}}
@@ -181,6 +238,7 @@ def main() -> int:
     # 6  Validate ValidationRules and EnrichmentRules metadata (FS 8.6),
     #    then the AI Validation Gateway readiness check (FS 8.6.4)
     # -----------------------------------------------------------------------
+    progress["step"] = 6
     logger.info("Step 6 — Validating rules metadata")
     reader = MetadataReader(workbook)
     validation_rules  = reader.read_validation_rules()
@@ -249,6 +307,7 @@ def main() -> int:
     from output.issues_writer   import IssuesWriter
     from engine.enrichment_engine import EnrichmentEngine
 
+    progress["step"] = 7
     logger.info("Step 7 — Executing enrichment rules")
     issues_writer     = IssuesWriter(workbook, config)
     enrichment_engine = EnrichmentEngine(workbook, config, registry)
@@ -279,6 +338,7 @@ def main() -> int:
             f"{sorted(failed_enrichment_columns)}"
         )
 
+    progress["step"] = 8
     logger.info("Step 8 — Executing validation rules")
     validation_engine = ValidationEngine(
         workbook, config, registry, vtype_registry, issues_writer,
@@ -292,6 +352,7 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 9  Issues worksheet is already written by IssuesWriter during execution (FS 8.9)
     # -----------------------------------------------------------------------
+    progress["step"] = 9
     issues_writer.apply_column_widths()
     logger.info(
         f"Step 9 — Issues recorded: "
@@ -304,6 +365,7 @@ def main() -> int:
     # -----------------------------------------------------------------------
     from output.summary_writer import SummaryWriter
 
+    progress["step"] = 10
     logger.info("Step 10 — Generating Summary worksheet")
     summary_writer = SummaryWriter(workbook, config, issues_writer)
     summary_writer.write(
@@ -319,6 +381,7 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 11  Save workbook
     # -----------------------------------------------------------------------
+    progress["step"] = 11
     logger.info("Step 11 — Saving output workbook")
     try:
         wb_manager.save()

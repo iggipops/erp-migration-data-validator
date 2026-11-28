@@ -99,12 +99,22 @@ def cell_value(cell):
     return twin_sheet.cell(row=cell.row, column=cell.column).value
 
 
-def set_cell_value(sheet: Worksheet, row: int, column: int, value) -> None:
-    """Write a plain value to the sheet and its values twin, so both stay in step."""
-    sheet.cell(row=row, column=column, value=value)
+def set_cell_value(sheet: Worksheet, row: int, column: int, value,
+                   literal_text: bool = False) -> None:
+    """
+    Write a plain value to the sheet and its values twin, so both stay in
+    step. literal_text: a string starting with = + - @ is stored as text,
+    never as a formula (same rule as append_row_safe).
+    """
+    as_text = literal_text and isinstance(value, str) and value[:1] in _FORMULA_TRIGGER_CHARS
+    cell = sheet.cell(row=row, column=column, value=value)
+    if as_text:
+        cell.data_type = "s"
     twin_sheet = values_sheet(sheet, create=True)
     if twin_sheet is not sheet:
-        twin_sheet.cell(row=row, column=column, value=value)
+        twin_cell = twin_sheet.cell(row=row, column=column, value=value)
+        if as_text:
+            twin_cell.data_type = "s"
 
 
 def warn_missing_cached_values(workbook: Workbook, sheet_names: list[str] | None = None,
@@ -306,24 +316,20 @@ def append_row_safe(sheet: Worksheet, values: list) -> None:
 
 def is_empty(value) -> bool:
     """
-    True if value is None, a whitespace-only string, or the text "nan"
-    (case-insensitive). The "nan" case covers artifacts produced when
-    pandas reads empty Excel formula cells (e.g. VLOOKUP results that
-    evaluate to nothing) — per FS section 2.5.2, these are treated as
-    empty business data, not as the literal text "nan".
+    True if value is None, a real float NaN, or a whitespace-only string
+    (FS 6.1). The text "nan" in any case is a value, not empty.
     """
     if value is None:
         return True
-    s = str(value).strip()
-    if s == "":
+    if isinstance(value, float) and math.isnan(value):
         return True
-    return s.lower() == "nan"
+    return str(value).strip() == ""
 
 
 def clean_field(value) -> str:
     """
-    Returns '' if is_empty(value) is True (None, blank, or the literal
-    text "nan"), otherwise the stripped string form of value.
+    Returns '' if is_empty(value) is True (None, NaN or blank),
+    otherwise the stripped string form of value.
 
     Use this in place of str(value).strip() whenever the result will be
     passed to is_empty(): stringifying None first turns it into the
@@ -338,6 +344,22 @@ def normalize_string(value) -> str:
     if value is None:
         return ""
     return str(value).strip().lower()
+
+
+def whole_float_to_int(value):
+    """A whole float becomes an int (1001.0 -> 1001); anything else as is."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def normalize_value(value) -> str:
+    """
+    Comparison key for data values (FS 9, "Numbers in comparisons"): a whole
+    float is written as an int, so 1001, 1001.0 and "1001" match; then strip
+    and lowercase as normalize_string().
+    """
+    return normalize_string(whole_float_to_int(value))
 
 
 def is_numeric_null(value) -> bool:

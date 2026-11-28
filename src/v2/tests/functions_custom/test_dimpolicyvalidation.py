@@ -538,9 +538,10 @@ def test_step1a_empty_source_in_second_block_skips_the_row(make_workbook, sheet_
     assert run(wb) == [(True, "")]
 
 
-@pytest.mark.parametrize("empty_value", [None, "", "   ", "nan", "NaN"])
+@pytest.mark.parametrize("empty_value", [None, "", "   ", float("nan")])
 def test_step1a_treats_blank_and_nan_as_empty(make_workbook, sheet_factory, empty_value):
-    """FS 2.5.2 — 'nan' left by import/formula artifacts is empty, not text."""
+    """FS 6.1 — None, blank and a real NaN are empty. The text 'nan' is a
+    value (audit finding 4)."""
     wb = build_workbook(make_workbook, sheet_factory,
                         stock_rows=[[empty_value, "W2", "L-9", None, None, 99]])
     assert run(wb) == [(True, "")]

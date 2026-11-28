@@ -29,6 +29,7 @@ from utils.ai_gateway import AICheck, AIRulePartialError, AIRunState
 from utils.function_context import build_context
 from utils.logger import get_logger
 from workbook.excel_utils import sheet_to_dataframe, cell_value
+from validators.builtin.custom import split_result
 
 NO_REASON = "no reason given"
 
@@ -74,7 +75,7 @@ def validate(sheet, col_idx, col_name, rule, context):
     verdicts = []        # (row, passed: bool|None, text)
     not_checked = 0
     for row, result in zip(row_ids, results):
-        passed, text = _split(result)
+        passed, text = split_result(result, fn_name, row, allow_none=True)
         if passed is None:
             if row not in ai_check.sent_rows:
                 raise ValueError(
@@ -117,14 +118,3 @@ def validate(sheet, col_idx, col_name, rule, context):
             rows_unchecked=not_checked,
         )
 
-
-def _split(result):
-    """-> (True | False | None, text)."""
-    if isinstance(result, (list, tuple)) and len(result) == 2:
-        verdict, text = result
-        text = "" if text is None else str(text)
-    else:
-        verdict, text = result, ""
-    if verdict is None:
-        return None, text
-    return bool(verdict), text

@@ -676,15 +676,13 @@ def _display(value) -> str:
             return ""
         if value.is_integer():
             return str(int(value))
-    text = str(value).strip()
-    return "" if text.lower() == "nan" else text
+    return str(value).strip()
 
 
 def _is_empty(value) -> bool:
     """
     True if the value is empty business data (FS sections 2.5.2 / 6.1): None,
-    NaN, whitespace-only, or the text 'nan' left behind by formula/import
-    artifacts.
+    NaN or whitespace-only. The text 'nan' is a value.
     """
     return _display(value) == ""
 

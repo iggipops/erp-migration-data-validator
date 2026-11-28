@@ -206,3 +206,38 @@ def test_builtin_function_takes_function_arguments(
     ])
     assert stats[0]["status"] == "executed"
     assert wb["Items"].cell(row=2, column=3).value == "A1_Bolt"
+
+
+# --- Enrichment output is never a live formula (FS 8.7.2; audit finding 10) ---
+
+def test_concatenate_producing_formula_text_is_stored_as_text(make_workbook, sheet_factory, fake_config,
+                                                              fn_registry, tmp_path):
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["A", "B"], ["=1+1 text", "x"], ["+SUM(A1)", "y"]])
+    engine = EnrichmentEngine(wb, fake_config, fn_registry)
+    stats = engine.execute([make_rule(TargetColumn="Key", CustomFunctionName="concatenate",
+                                      FunctionArguments="columns=A,B")])
+    assert stats[0]["status"] == "executed"
+    ws = wb["Items"]
+    assert ws.cell(row=2, column=3).value == "=1+1 textx"
+    assert ws.cell(row=2, column=3).data_type == "s"
+    assert ws.cell(row=3, column=3).data_type == "s"
+    out = tmp_path / "out.xlsx"
+    wb.save(out)
+    reloaded = load_workbook(out)["Items"]
+    assert reloaded.cell(row=2, column=3).data_type == "s"
+    assert reloaded.cell(row=2, column=3).value == "=1+1 textx"
+
+
+def test_custom_enrichment_nan_writes_empty_cell(make_workbook, sheet_factory, fake_config, fn_registry):
+    import numpy as np
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId"], ["A1"], ["A2"], ["A3"]])
+    fn_registry.register("nan_fn", lambda ctx: [float("nan"), np.float64(2.5), np.int64(7)], source="test")
+    engine = EnrichmentEngine(wb, fake_config, fn_registry)
+    stats = engine.execute([make_rule(CustomFunctionName="nan_fn")])
+    assert stats[0]["status"] == "executed"
+    ws = wb["Items"]
+    assert ws.cell(row=2, column=2).value is None
+    assert ws.cell(row=3, column=2).value == 2.5 and type(ws.cell(row=3, column=2).value) is float
+    assert type(ws.cell(row=4, column=2).value) is int

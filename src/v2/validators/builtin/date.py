@@ -19,8 +19,9 @@ def validate(sheet, col_idx, col_name, rule, context):
     null_dates    = set(dv.get("null_dates", []) or [])
     treat_null_as = str(dv.get("treat_null_dates_as", "empty")).strip().lower()
 
-    min_date = datetime.strptime(min_date_str, "%Y-%m-%d") if min_date_str else None
-    max_date = datetime.strptime(max_date_str, "%Y-%m-%d") if max_date_str else None
+    # Compared by calendar day: a time on the boundary day is inside (FS 6.9)
+    min_date = datetime.strptime(min_date_str, "%Y-%m-%d").date() if min_date_str else None
+    max_date = datetime.strptime(max_date_str, "%Y-%m-%d").date() if max_date_str else None
 
     for row in range(2, last_data_row(sheet) + 1):
         cell  = sheet.cell(row=row, column=col_idx)
@@ -58,7 +59,7 @@ def validate(sheet, col_idx, col_name, rule, context):
             continue  # "empty" or "valid" → pass
 
         # Range checks
-        if min_date and parsed < min_date:
+        if min_date and parsed.date() < min_date:
             issues_writer.record(
                 cell=cell, rule=rule,
                 sheet_name=sheet.title, column_name=col_name,
@@ -67,7 +68,7 @@ def validate(sheet, col_idx, col_name, rule, context):
             )
             continue
 
-        if max_date and parsed > max_date:
+        if max_date and parsed.date() > max_date:
             issues_writer.record(
                 cell=cell, rule=rule,
                 sheet_name=sheet.title, column_name=col_name,

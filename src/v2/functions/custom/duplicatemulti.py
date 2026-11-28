@@ -61,9 +61,6 @@ def duplicatemulti(context: dict) -> list[bool]:
 
 
 def _normalize(value) -> str:
-    if value is None:
+    if value is None or (isinstance(value, float) and value != value):  # None or NaN
         return ""
-    s = str(value).strip()
-    if s.lower() == "nan":
-        return ""
-    return s.lower()
+    return str(value).strip().lower()

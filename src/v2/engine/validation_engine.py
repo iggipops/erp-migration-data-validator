@@ -14,6 +14,7 @@ from output.issues_writer import IssuesWriter
 from utils.ai_gateway import AIRulePartialError, AIRunState
 from workbook.excel_utils import get_headers, get_sheet, find_column_index, normalize_string
 from utils.logger import get_logger
+from utils.parsing import sequence_sort_key
 
 
 class ValidationEngine:
@@ -59,7 +60,7 @@ class ValidationEngine:
             r for r in rules
             if str(r.get("Active", "")).strip().upper() == "YES"
         ]
-        active_rules.sort(key=lambda r: int(r["SequenceNum"]))
+        active_rules.sort(key=sequence_sort_key)
 
         stats = []
 
@@ -142,21 +143,27 @@ class ValidationEngine:
                 stats.append(stat)
                 continue
 
+            # The rule's issues are buffered and written only if it ends
+            # executed or partial; a failed rule leaves none (FS 8.8.1/8.8.2).
+            self.issues_writer.begin_rule()
             try:
-                issue_count    = self._dispatch(rule, vtype)
+                self._dispatch(rule, vtype)
+                issue_count    = self.issues_writer.commit()
                 stat["status"] = "executed"
                 stat["issue_count"] = issue_count
                 self.logger.info(f"  [{rule_code}] completed — {issue_count} issue(s)")
 
             except AIRulePartialError as exc:
                 # Some rows sent to the AI got no verdict (FS 6.8) — issues
-                # for failed and not-checked rows are already recorded.
+                # for failed and not-checked rows are recorded.
+                exc.issue_count        = self.issues_writer.commit()
                 stat["status"]         = "partial"
                 stat["issue_count"]    = exc.issue_count
                 stat["rows_unchecked"] = exc.rows_unchecked
                 self.logger.warning(f"  [{rule_code}] partial — {exc}")
 
             except Exception as exc:
+                self.issues_writer.discard()
                 stat["status"] = "failed"
                 self.logger.error(f"  [{rule_code}] FAILED: {exc}", exc_info=True)
 
@@ -164,10 +171,10 @@ class ValidationEngine:
 
         return stats
 
-    def _dispatch(self, rule: dict, vtype: str) -> int:
+    def _dispatch(self, rule: dict, vtype: str) -> None:
         """
         Look up the type in the Validation Type Registry and call its
-        validate() function. Returns the number of issues recorded.
+        validate() function. Issues go to the issues writer's buffer.
         """
         validate_fn = self.type_registry.get_validate_fn(vtype)
         if validate_fn is None:
@@ -189,10 +196,4 @@ class ValidationEngine:
             "ai_state":     self.ai_state,
         }
 
-        before = self.issues_writer.issue_counter
-        try:
-            validate_fn(sheet, col_idx, col_name, rule, context)
-        except AIRulePartialError as exc:
-            exc.issue_count = self.issues_writer.issue_counter - before
-            raise
-        return self.issues_writer.issue_counter - before
+        validate_fn(sheet, col_idx, col_name, rule, context)

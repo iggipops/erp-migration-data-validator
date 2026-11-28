@@ -112,3 +112,41 @@ def test_record_fill_for_every_color_form_validation_allows(
     assert fill.fill_type == "solid"
     assert fill.start_color.rgb == "00" + expected_rgb
     assert fill.end_color.rgb == "00" + expected_rgb
+
+
+# --- Buffered rule issues (FS 8.8.1, 8.8.2; audit findings 5, 27) ---
+
+def _sheet_and_rule(wb):
+    sheet = wb.create_sheet("Items")
+    sheet.append(["ItemId"])
+    sheet.append(["A1"])
+    sheet.append(["A2"])
+    return sheet, {"RuleCode": "R1", "RuleName": "Rule", "Severity": "ERROR", "Color": "RED"}
+
+
+def test_discarded_rule_leaves_no_rows_no_fills_no_counts(make_workbook, fake_config):
+    wb = make_workbook()
+    sheet, rule = _sheet_and_rule(wb)
+    iw = IssuesWriter(wb, fake_config)
+    iw.begin_rule()
+    iw.record(cell=sheet.cell(row=2, column=1), rule=rule, sheet_name="Items",
+              column_name="ItemId", row_number=2, cell_content="A1")
+    iw.discard()
+    assert wb["Issues"].max_row == 1
+    assert sheet.cell(row=2, column=1).fill.fill_type is None
+    assert (iw.issue_counter, iw.error_counter) == (0, 0)
+
+
+def test_committed_rule_writes_rows_fills_and_counts(make_workbook, fake_config):
+    wb = make_workbook()
+    sheet, rule = _sheet_and_rule(wb)
+    iw = IssuesWriter(wb, fake_config)
+    iw.begin_rule()
+    for r in (2, 3):
+        iw.record(cell=sheet.cell(row=r, column=1), rule=rule, sheet_name="Items",
+                  column_name="ItemId", row_number=r, cell_content=f"A{r - 1}")
+    assert wb["Issues"].max_row == 1          # nothing written before commit
+    assert iw.commit() == 2
+    assert [wb["Issues"].cell(row=r, column=1).value for r in (2, 3)] == [1, 2]
+    assert sheet.cell(row=3, column=1).fill.fill_type == "solid"
+    assert (iw.issue_counter, iw.error_counter) == (2, 2)

@@ -277,8 +277,7 @@ def _is_empty(value) -> bool:
         return True
     if isinstance(value, float) and math.isnan(value):
         return True
-    s = str(value).strip()
-    return s == "" or s.lower() == "nan"
+    return str(value).strip() == ""
 
 
 def _resolve_column_name(available_columns, wanted_name: str):

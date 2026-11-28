@@ -272,3 +272,38 @@ def test_unrelated_rule_still_executes_when_other_sheet_failed(make_workbook, sh
     assert by_code["R1"]["status"] == "skipped"
     assert by_code["R2"]["status"] == "executed"
     assert by_code["R2"]["issue_count"] == 1
+
+
+def test_bad_sequence_num_does_not_crash_the_sort(make_workbook, sheet_factory, fake_config,
+                                                  issues_writer_factory, fn_registry, vtype_registry):
+    # Audit finding 2: a rule on a failed sheet with an empty SequenceNum is
+    # not reported by metadata validation; sorting must not raise on it.
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId"], ["A1"]])
+    iw = issues_writer_factory(wb, fake_config)
+    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
+    rules = [make_rule(SheetName="Stock", SequenceNum=None, RuleCode="R0"),
+             make_rule(SequenceNum=2, RuleCode="R2")]
+    stats = engine.execute(rules, failed_sheets={"Stock"})
+    assert {s["RuleCode"]: s["status"] for s in stats} == {"R2": "executed", "R0": "skipped"}
+
+
+def test_rule_that_raises_half_way_leaves_no_issues_and_no_fills(
+        make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry, vtype_registry):
+    # Audit finding 5 / FS 8.8.2
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId", "Other"], [None, "x"], ["A1", "x"]])
+    iw = issues_writer_factory(wb, fake_config)
+    empty_fn = vtype_registry.get_validate_fn("EMPTY")
+
+    def half_way(sheet, col_idx, col_name, rule, context):
+        empty_fn(sheet, col_idx, col_name, rule, context)   # records row 2
+        raise TypeError("boom")
+    vtype_registry.register("EMPTY", half_way)
+    engine = ValidationEngine(wb, fake_config, fn_registry, vtype_registry, iw)
+    stats = engine.execute([make_rule()])
+    assert stats[0]["status"] == "failed"
+    assert stats[0]["issue_count"] == 0
+    assert wb["Issues"].max_row == 1
+    assert wb["Items"].cell(row=2, column=1).fill.fill_type is None
+    assert iw.issue_counter == 0

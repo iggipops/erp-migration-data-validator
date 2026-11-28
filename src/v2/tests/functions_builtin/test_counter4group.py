@@ -72,7 +72,8 @@ def test_empty_in_first_grouping_column_leaves_counter_empty():
         "Warehouse": ["W1"] * 9,
     })
     result = counter4group(_ctx(df, ["ItemId", "Warehouse"]))
-    assert result == [1, None, 2, None, 1, None, 3, None, None]
+    # the text "nan" is a value (FS 6.1, audit finding 4): its own group
+    assert result == [1, None, 2, None, 1, None, 3, None, 1]
 
 
 def test_empty_in_second_grouping_column_leaves_counter_empty():
@@ -97,17 +98,17 @@ def test_empty_only_in_sort_column_still_numbered_and_sorted_last():
     assert all(isinstance(v, int) for v in result)
 
 
-def test_blank_text_and_nan_text_in_sort_column_sort_last():
+def test_blank_text_in_sort_column_sorts_last_nan_text_is_a_value():
     """FS 7.1.3: an empty value (6.1) in a sort column sorts after the
-    non-empty values. Blank text, spaces only and the text "nan" are empty
-    too, not text that sorts first or in the middle."""
+    non-empty values. Blank text and spaces only are empty; the text "nan"
+    is a value and sorts as text (audit finding 4)."""
     df = pd.DataFrame({
         "ItemId": ["A", "A", "A", "A", "A"],
         "Date":   ["b", "", "a", "nan", "  "],
     })
     result = counter4group(_ctx(df, ["ItemId"], ["Date"]))
-    # a=1, b=2, then the three empty values in their original order
-    assert result == [2, 3, 1, 4, 5]
+    # a=1, b=2, nan=3, then the two empty values in their original order
+    assert result == [2, 4, 1, 3, 5]
 
 
 def test_no_empty_values_unchanged_behaviour():

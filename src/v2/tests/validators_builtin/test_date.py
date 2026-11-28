@@ -61,3 +61,17 @@ def test_null_dates_treated_as_invalid_when_configured(make_workbook, sheet_fact
     }
     iw = run(wb, sheet_factory, fake_config, issues_writer_factory, [[datetime(1900, 1, 1)]])
     assert iw.issue_counter == 1
+
+
+def test_time_on_boundary_days_is_inside_range(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    # Audit finding 16 / FS 6.9: compared by calendar day
+    fake_config.date_validation = {"min_date": "1900-01-02", "max_date": "2154-12-31"}
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory, [
+        [datetime(2154, 12, 31, 15, 0)],   # max day with a time: inside
+        [datetime(1900, 1, 2, 0, 0)],      # min day: inside
+        [datetime(1900, 1, 2, 23, 59)],    # min day with a time: inside
+        [datetime(2155, 1, 1, 0, 0)],      # day after max: outside
+        [datetime(1900, 1, 1, 23, 59)],    # day before min: outside
+    ])
+    assert iw.issue_counter == 2

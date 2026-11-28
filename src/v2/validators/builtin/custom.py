@@ -1,5 +1,41 @@
+import numpy as np
+
 from workbook.excel_utils import sheet_to_dataframe, cell_value
 from utils.function_context import build_context
+
+_ALLOWED = "True, False or a pair (True/False, comment)"
+
+
+def split_result(result, fn_name: str, row: int, allow_none: bool = False):
+    """
+    FS 7.2.2: a validation result must be exactly True, False (numpy bools
+    count), or a 2-item tuple/list whose first item is one of those; with
+    allow_none (AI functions), None may stand in for True/False. Anything
+    else raises ValueError naming the row. Returns (True|False|None, text).
+    """
+    if isinstance(result, (list, tuple)):
+        if len(result) != 2:
+            raise ValueError(
+                f"Function '{fn_name}' returned an invalid result for row {row}: "
+                f"{result!r} ({len(result)} item(s)); allowed: {_ALLOWED}"
+            )
+        verdict, text = result
+        text = "" if text is None else str(text)
+    else:
+        verdict, text = result, ""
+    if isinstance(verdict, (bool, np.bool_)):
+        return bool(verdict), text
+    if verdict is None and allow_none:
+        return None, text
+    if verdict is None:
+        raise ValueError(
+            f"Function '{fn_name}' returned None for row {row}; "
+            f"None is allowed only from AI validation functions"
+        )
+    raise ValueError(
+        f"Function '{fn_name}' returned an invalid result for row {row}: "
+        f"{verdict!r} ({type(verdict).__name__}); allowed: {_ALLOWED}"
+    )
 
 
 def validate(sheet, col_idx, col_name, rule, context):
@@ -39,16 +75,8 @@ def validate(sheet, col_idx, col_name, rule, context):
     # every row before any issue is written, so a failed rule records none.
     verdicts = []
     for i, result in enumerate(results):
-        if isinstance(result, (list, tuple)) and len(result) == 2:
-            passed, comment = result
-        else:
-            passed, comment = result, ""
-        if passed is None:
-            raise ValueError(
-                f"Function '{fn_name}' returned None for row {i + 2}; "
-                f"None is allowed only from AI validation functions"
-            )
-        verdicts.append((bool(passed), comment))
+        passed, comment = split_result(result, fn_name, i + 2)
+        verdicts.append((passed, comment))
 
     for i, (passed, comment) in enumerate(verdicts):
         row = i + 2

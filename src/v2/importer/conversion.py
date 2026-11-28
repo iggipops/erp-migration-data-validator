@@ -104,12 +104,12 @@ def convert_integer(text: str, decimal_sep: str = ".", thousands_sep: str | None
     to have a zero fractional part. Per FS section 6.11 ERP migration
     context, "123.0" and "123.000" are valid integers — only a genuinely
     non-zero fractional part is rejected.
-    Returns the parsed float (not int — callers decide native cell type)
-    or None if not parseable or fractional part is non-zero.
+    Returns an int (FS 5.4.1: "123.0" becomes 123, not 123.0), or None if
+    not parseable or the fractional part is non-zero.
     """
     parsed = convert_numeric(text, decimal_sep, thousands_sep)
     if parsed is None:
         return None
     if parsed != int(parsed):
         return None
-    return parsed
+    return int(parsed)

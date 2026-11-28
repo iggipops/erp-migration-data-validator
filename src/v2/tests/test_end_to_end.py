@@ -501,3 +501,151 @@ def test_pipeline_fails_cleanly_on_preflight_error(tmp_path, monkeypatch):
     assert exit_code == 1
     # Output file must NOT be created — preflight errors must block copy (FS 8.2)
     assert not output_file.exists()
+
+
+# --- Crash or early stop never leaves a file that looks like a result
+#     (FS 8.1, 8.3, 8.12; audit findings 2, 31) ---
+
+def _write_run_config(tmp_path, input_file, output_file, log_file):
+    custom_dir = tmp_path / "custom_functions"
+    custom_dir.mkdir(exist_ok=True)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "input_file": str(input_file),
+        "output_file": str(output_file),
+        "log_file": str(log_file),
+        "custom_functions_directory": str(custom_dir),
+    }))
+    return config_path
+
+
+def test_unexpected_error_writes_run_failed_summary_and_traceback(tmp_path, monkeypatch):
+    input_file  = tmp_path / "input.xlsx"
+    output_file = tmp_path / "output.xlsx"
+    log_file    = tmp_path / "run.log"
+    build_input_workbook(input_file)
+    config_path = _write_run_config(tmp_path, input_file, output_file, log_file)
+
+    from engine.validation_engine import ValidationEngine
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("injected failure")
+    monkeypatch.setattr(ValidationEngine, "execute", boom)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
+
+    assert erp_migration_data_validator.main() == 1
+
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "Traceback" in log_text
+    assert "injected failure" in log_text
+    values = summary_values(output_file)
+    assert any(v.startswith("RUN FAILED at Step 8:") and "injected failure" in v for v in values)
+
+
+def test_old_summary_from_input_is_gone_after_step3(tmp_path, monkeypatch):
+    input_file  = tmp_path / "input.xlsx"
+    output_file = tmp_path / "output.xlsx"
+    log_file    = tmp_path / "run.log"
+    build_input_workbook(input_file)
+    wb = load_workbook(str(input_file))
+    wb.create_sheet("Summary").append(["Result", "0 errors - old run"])
+    wb.create_sheet("Issues").append(["IssueNum", "old"])
+    wb.save(input_file)
+    config_path = _write_run_config(tmp_path, input_file, output_file, log_file)
+
+    # Stop right after Step 3, in Step 4.
+    from registry.function_registry import FunctionRegistry
+
+    def boom(self):
+        raise RuntimeError("stop in step 4")
+    monkeypatch.setattr(FunctionRegistry, "register_builtins", boom)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
+
+    assert erp_migration_data_validator.main() == 1
+
+    result = load_workbook(str(output_file))
+    assert "Issues" not in result.sheetnames
+    values = summary_values(output_file)
+    assert not any("old run" in v for v in values)
+    assert any(v.startswith("RUN FAILED at Step 4:") for v in values)
+
+
+def test_existing_output_renamed_to_previous_on_preflight_error(tmp_path, monkeypatch):
+    input_file  = tmp_path / "input.xlsx"
+    output_file = tmp_path / "output.xlsx"
+    previous    = tmp_path / "output.previous.xlsx"
+    log_file    = tmp_path / "run.log"
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    wb.create_sheet("Items").append(["ItemId"])
+    ef = wb.create_sheet("ExternalFiles")
+    ef.append(["SequenceNum", "SheetName", "FilePath", "Format", "Active",
+               "OriginalSheetName", "CSVDelimiter", "CSVEncoding"])
+    ef.append([1, "Stock", "/does/not/exist.csv", "csv", "Yes", "", ",", "utf-8"])
+    wb.save(input_file)
+    output_file.write_bytes(b"yesterday")
+    previous.write_bytes(b"day before")
+    config_path = _write_run_config(tmp_path, input_file, output_file, log_file)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
+
+    assert erp_migration_data_validator.main() == 1
+    assert not output_file.exists()
+    assert previous.read_bytes() == b"yesterday"
+    assert "output.previous.xlsx" in log_file.read_text(encoding="utf-8")
+
+
+# --- All issue totals agree (FS 8.10; audit findings 5, 26, 27) ---
+
+def test_issue_totals_agree_with_failed_rule_and_other_case_names(tmp_path, monkeypatch, capsys):
+    input_file  = tmp_path / "input.xlsx"
+    output_file = tmp_path / "output.xlsx"
+    log_file    = tmp_path / "run.log"
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    items = wb.create_sheet("Items")
+    items.append(["ItemId", "Qty"])
+    items.append([None, 5])
+    items.append(["A1", 7])
+    items.append([None, 9])
+    vr = wb.create_sheet("ValidationRules")
+    vr.append(["SequenceNum", "RuleCode", "RuleName", "SheetName", "ColumnName",
+               "ValidationType", "Severity", "Color", "Active",
+               "ReferenceDataSheet", "ReferenceDataColumn", "CustomFunctionName"])
+    # sheet and column written in another case (FS 9)
+    vr.append([1, "R1", "Not empty", "items", "itemid", "EMPTY", "ERROR", "RED", "Yes", "", "", ""])
+    vr.append([2, "R2", "Breaks half-way", "Items", "Qty", "NULL", "ERROR", "RED", "Yes", "", "", ""])
+    er = wb.create_sheet("EnrichmentRules")
+    er.append(["SequenceNum", "RuleCode", "RuleName", "SheetName", "TargetColumn",
+               "CustomFunctionName", "FunctionArguments", "Active", "Color"])
+    wb.save(input_file)
+    config_path = _write_run_config(tmp_path, input_file, output_file, log_file)
+
+    from validators.builtin import null
+
+    def half_way(sheet, col_idx, col_name, rule, context):
+        # records an issue on Items.Qty row 2, then fails
+        cell = sheet.cell(row=2, column=col_idx)
+        context["issues_writer"].record(
+            cell=cell, rule=rule, sheet_name=sheet.title, column_name=col_name,
+            row_number=2, cell_content=cell.value)
+        raise TypeError("boom")
+    monkeypatch.setattr(null, "validate", half_way)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["erp_migration_data_validator.py", "--config", str(config_path)])
+
+    assert erp_migration_data_validator.main() == 0
+
+    result = load_workbook(str(output_file))
+    issue_rows = result["Issues"].max_row - 1
+    assert issue_rows == 2                      # only R1's two empty cells
+    assert result["Items"].cell(row=2, column=2).fill.fill_type is None   # R2 left no fill
+    assert "2 error(s) and 0 warning(s)" in capsys.readouterr().out
+    totals = [v for v in summary_values(output_file) if "Issues found:" in v]
+    assert len(totals) == 2
+    assert all("Issues found: 2 " in v for v in totals), totals

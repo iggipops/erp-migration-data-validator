@@ -146,3 +146,40 @@ def test_custom_function_gets_no_ai_check(
     })
     assert seen["has"] is False
 
+
+
+# --- Strict result values (FS 7.2.2; audit finding 8) ---
+
+def _run_custom(make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry, results):
+    wb = make_workbook()
+    sheet_factory(wb, "Items", [["ItemId"]] + [[f"A{i}"] for i in range(len(results))])
+    iw = issues_writer_factory(wb, fake_config)
+    fn_registry.register("strict_fn", lambda ctx: list(results), source="test")
+    rule = {"RuleCode": "R1", "RuleName": "Custom", "Severity": "ERROR", "Color": "RED",
+            "CustomFunctionName": "strict_fn"}
+    custom.validate(wb["Items"], 1, "ItemId", rule, {
+        "issues_writer": iw, "fn_registry": fn_registry, "config": fake_config, "workbook": wb,
+    })
+    return iw
+
+
+@pytest.mark.parametrize("bad", ["False", "N", 0, 1, 2.5, (False, "msg", "extra"), [False], {"ok": False}])
+def test_bad_result_value_fails_rule_naming_first_bad_row(bad, make_workbook, sheet_factory, fake_config,
+                                                         issues_writer_factory, fn_registry):
+    with pytest.raises(ValueError, match="row 3"):
+        _run_custom(make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry,
+                    [True, bad, False])
+
+
+def test_pair_with_non_bool_first_item_fails_rule(make_workbook, sheet_factory, fake_config,
+                                                  issues_writer_factory, fn_registry):
+    with pytest.raises(ValueError, match="row 2"):
+        _run_custom(make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry,
+                    [("False", "msg")])
+
+
+def test_numpy_bool_is_accepted(make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry):
+    import numpy as np
+    iw = _run_custom(make_workbook, sheet_factory, fake_config, issues_writer_factory, fn_registry,
+                     [np.bool_(True), np.bool_(False), (np.bool_(False), "c")])
+    assert iw.issue_counter == 2

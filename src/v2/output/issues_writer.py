@@ -31,9 +31,30 @@ class IssuesWriter:
         self.error_counter   = 0
         self.warning_counter = 0
 
+        # Issues of the running rule, written only on commit() (FS 8.8.1).
+        # None = no rule open: record() writes at once.
+        self._pending: list[tuple] | None = None
+
         self._sheet: Worksheet = self._initialize_sheet()
 
     # -----------------------------------------------------------------------
+
+    def begin_rule(self) -> None:
+        """Start buffering the issues of one validation rule (FS 8.8.1)."""
+        self._pending = []
+
+    def commit(self) -> int:
+        """Write the buffered issues: highlights and Issues rows. Returns
+        how many were written."""
+        pending, self._pending = self._pending or [], None
+        for args in pending:
+            self._write(*args)
+        return len(pending)
+
+    def discard(self) -> None:
+        """Drop the buffered issues of a failed rule: no rows, no fills
+        (FS 8.8.2)."""
+        self._pending = None
 
     def record(
         self,
@@ -45,8 +66,16 @@ class IssuesWriter:
         cell_content,
         comment: str = "",
     ) -> None:
-        """Highlight the cell and append a row to the Issues sheet."""
+        """Highlight the cell and append a row to the Issues sheet - at
+        commit() if a rule is open (begin_rule), otherwise at once."""
+        args = (cell, rule, sheet_name, column_name, row_number, cell_content, comment)
+        if self._pending is not None:
+            self._pending.append(args)
+        else:
+            self._write(*args)
 
+    def _write(self, cell, rule, sheet_name, column_name, row_number,
+               cell_content, comment) -> None:
         # Highlight cell
         cell.fill = self._get_fill(str(rule.get("Color", "")).strip())
 

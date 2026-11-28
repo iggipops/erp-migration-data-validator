@@ -17,8 +17,14 @@ def test_is_empty_whitespace():
 
 
 def test_is_empty_nan_text():
-    assert is_empty("NaN") is True
-    assert is_empty("nan") is True
+    # Audit finding 4 / FS 6.1: the text "nan" in any case is data
+    assert is_empty("NaN") is False
+    assert is_empty("nan") is False
+    assert is_empty(" NAN ") is False
+
+
+def test_is_empty_real_float_nan():
+    assert is_empty(float("nan")) is True
 
 
 def test_is_empty_zero_is_not_empty():

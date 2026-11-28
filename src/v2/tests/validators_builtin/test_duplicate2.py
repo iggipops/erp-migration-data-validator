@@ -59,3 +59,11 @@ def test_reference_column_matched_case_insensitively(make_workbook, sheet_factor
     iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
              [["A1", "WH1"], ["A1", "WH1"]], ref_col="warehouse")
     assert iw.issue_counter == 2
+
+
+def test_int_and_whole_float_pairs_are_duplicates(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory, [
+        [1001, 10], [1001.0, "10"],
+    ])
+    assert iw.issue_counter == 2

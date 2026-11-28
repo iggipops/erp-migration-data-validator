@@ -122,7 +122,7 @@ def test_numeric_validation_non_numeric_min_value_raises_config_error(tmp_path):
     data = base_config_dict(tmp_path)
     data["numeric_validation"] = {"min_value": "not-a-number", "max_value": 100}
     cfg_path = write_config(tmp_path, data)
-    with pytest.raises(ValueError, match="must both be numeric"):
+    with pytest.raises(ValueError, match="must be a number"):
         ConfigLoader().load(cfg_path)
 
 
@@ -234,3 +234,28 @@ def test_old_ai_keys_are_ignored(tmp_path):
     for key in data:
         if key.startswith("ai_"):
             assert not hasattr(config, key)
+
+
+def test_output_file_must_not_be_the_input_file(tmp_path):
+    data = base_config_dict(tmp_path)
+    data["output_file"] = data["input_file"]
+    cfg_path = write_config(tmp_path, data)
+    with pytest.raises(ValueError, match="must not be the input file"):
+        ConfigLoader().load(cfg_path)
+
+
+def test_numeric_validation_quoted_numbers_are_stored_as_numbers(tmp_path):
+    # Audit finding 5: quoted YAML numbers made every NUMERIC rule crash
+    data = base_config_dict(tmp_path)
+    data["numeric_validation"] = {"min_value": "0", "max_value": "99.5"}
+    config = ConfigLoader().load(write_config(tmp_path, data))
+    assert config.numeric_validation["min_value"] == 0
+    assert config.numeric_validation["max_value"] == 99.5
+    assert not isinstance(config.numeric_validation["min_value"], str)
+
+
+def test_numeric_validation_single_bad_value_is_config_error(tmp_path):
+    data = base_config_dict(tmp_path)
+    data["numeric_validation"] = {"max_value": "lots"}
+    with pytest.raises(ValueError, match="max_value"):
+        ConfigLoader().load(write_config(tmp_path, data))

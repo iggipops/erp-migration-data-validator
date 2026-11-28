@@ -37,3 +37,10 @@ def test_no_duplicates(make_workbook, sheet_factory, fake_config, issues_writer_
     iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
              [["A1"], ["A2"], ["A3"]])
     assert iw.issue_counter == 0
+
+
+def test_int_whole_float_and_text_are_duplicates(make_workbook, sheet_factory, fake_config, issues_writer_factory):
+    wb = make_workbook()
+    iw = run(wb, sheet_factory, fake_config, issues_writer_factory,
+             [[1001], [1001.0], ["1001"], [1001.5]])
+    assert iw.issue_counter == 3
